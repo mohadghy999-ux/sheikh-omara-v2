@@ -209,6 +209,22 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
     loadDashboard();
   }, [realtimeTick, loadDashboard]);
 
+  // Auto-open the AI platform walkthrough video on the student's very first entry only
+  useEffect(() => {
+    if (session.impersonation || !session.user?.id || session.user.role !== 'student') {
+      return;
+    }
+    const storageKey = `dar_alquran_student_intro_tour_seen_v1_${session.user.id}`;
+    try {
+      if (!localStorage.getItem(storageKey)) {
+        localStorage.setItem(storageKey, '1');
+        setShowTourVideo(true);
+      }
+    } catch {
+      // Ignore storage restrictions
+    }
+  }, [session.impersonation, session.user?.id, session.user?.role]);
+
   const handleRequestReward = async (rewardId: number) => {
     try {
       await apiRequest('/api/student/reward-requests', {

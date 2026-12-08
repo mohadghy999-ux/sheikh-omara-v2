@@ -4,16 +4,32 @@
   "outputDirectory": "dist",
   "functions": {
     "api/index.ts": {
-      "maxDuration": 30
+      "maxDuration": 30,
+      "includeFiles": "server/**"
     }
   },
+  "headers": [
+    {
+      "source": "/api/(.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-store, no-cache, must-revalidate, proxy-revalidate"
+        }
+      ]
+    }
+  ],
   "rewrites": [
+    {
+      "source": "/api",
+      "destination": "/api/index"
+    },
     {
       "source": "/api/(.*)",
       "destination": "/api/index"
     },
     {
-      "source": "/((?!api/|assets/|src/assets/|pwa-|apple-touch-icon\\.png|icon\\.svg|manifest\\.webmanifest|sw\\.js|workbox-).*)",
+      "source": "/((?!api/|assets/|src/assets/|pwa-|apple-touch-icon\\.png|icon\\.svg|manifest\\.webmanifest|sw\\.js|workbox-|.*\\.(?:mp4|webm|png|svg|ico|jpg|jpeg|webp|json|txt)$).*)",
       "destination": "/index.html"
     }
   ]

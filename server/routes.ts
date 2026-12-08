@@ -521,8 +521,36 @@ function addOneDayToDateStr(dateStr: string): string {
 
 export function registerRoutes(app: Express): void {
   // ---------------------------------------------------------------------------
-  // PUBLIC BOOTSTRAP
+  // HEALTH & PUBLIC BOOTSTRAP
   // ---------------------------------------------------------------------------
+  app.get(
+    '/api/health',
+    ah(async (_req, res) => {
+      try {
+        const health = await getDatabaseHealthStatus();
+        res.json({
+          ok: true,
+          status: health.integrityCheck === 'ok' ? 'healthy' : 'warning',
+          engine: health.engine,
+          persistentDbConfigured: isPersistentStorageReady(),
+          connectionEnvVar: getActivePostgresEnvName(),
+          serverlessRuntime: isServerlessRuntime(),
+          timestamp: new Date().toISOString(),
+        });
+      } catch (err) {
+        res.status(503).json({
+          ok: false,
+          status: 'error',
+          engine: isPostgresMode() ? 'postgresql' : 'sqlite',
+          persistentDbConfigured: isPersistentStorageReady(),
+          connectionEnvVar: getActivePostgresEnvName(),
+          serverlessRuntime: isServerlessRuntime(),
+          error: err instanceof Error ? err.message : 'تعذر الاتصال بقاعدة البيانات.',
+        });
+      }
+    })
+  );
+
   app.get(
     '/api/public/bootstrap',
     ah(async (_req, res) => {
@@ -3506,7 +3534,7 @@ export function registerRoutes(app: Express): void {
       }
 
       const { text } = req.body || {};
-      if (typeof text !== 'string' || !text.trim() || text.length > 1200) {
+      if (typeof text !== 'string' || !text.trim() || text.length > 1600) {
         res.status(400).json({ error: 'نص التعليق الصوتي غير صالح.' });
         return;
       }

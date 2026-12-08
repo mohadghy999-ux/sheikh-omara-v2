@@ -41,22 +41,30 @@ const PG_URL_PRIORITY_KEYS = [
   'DATABASE_URL_UNPOOLED',
 ] as const;
 
+function cleanEnvPostgresUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().replace(/^['"]|['"]$/g, '').trim();
+  if (!/^postgres(ql)?:\/\//i.test(cleaned)) return null;
+  return cleaned;
+}
+
 function resolvePostgresConnectionInfo(): { key: string; url: string } | null {
   for (const key of PG_URL_PRIORITY_KEYS) {
-    const val = process.env[key];
-    if (typeof val === 'string' && /^postgres(ql)?:\/\//i.test(val.trim())) {
-      return { key, url: val.trim() };
+    const cleaned = cleanEnvPostgresUrl(process.env[key]);
+    if (cleaned) {
+      return { key, url: cleaned };
     }
   }
   for (const [key, val] of Object.entries(process.env)) {
     if (
-      typeof val === 'string' &&
       /(STORAGE_URL|POSTGRES_URL|DATABASE_URL|POSTGRES_PRISMA_URL|POSTGRES_URL_UNPOOLED|POSTGRES_URL_NON_POOLING|_URL)$/i.test(
         key
-      ) &&
-      /^postgres(ql)?:\/\//i.test(val.trim())
+      )
     ) {
-      return { key, url: val.trim() };
+      const cleaned = cleanEnvPostgresUrl(val);
+      if (cleaned) {
+        return { key, url: cleaned };
+      }
     }
   }
   return null;
@@ -153,6 +161,35 @@ declare global {
 let sqliteInstance: Database.Database | null = null;
 let sqliteTxQueue: Promise<void> = Promise.resolve();
 
+function normalizePgPoolConfig(connStr: string): pg.PoolConfig {
+  const isLocal = /localhost|127\.0\.0\.1/i.test(connStr);
+  const sslDisabled = /[?&]sslmode=disable\b/i.test(connStr);
+  let normalizedUrl = connStr;
+
+  if (!isLocal && !sslDisabled) {
+    try {
+      const parsed = new URL(connStr);
+      // Avoid pg-connection-string strict sslmode=verify-full warning/mismatch on managed Postgres pools
+      if (parsed.searchParams.has('sslmode') && parsed.searchParams.get('sslmode') !== 'disable') {
+        parsed.searchParams.delete('sslmode');
+      }
+      normalizedUrl = parsed.toString();
+    } catch {
+      normalizedUrl = connStr;
+    }
+  }
+
+  return {
+    connectionString: normalizedUrl,
+    ssl: isLocal || sslDisabled ? false : { rejectUnauthorized: false },
+    max: isServerlessRuntime() ? 5 : 8,
+    idleTimeoutMillis: 15_000,
+    connectionTimeoutMillis: 15_000,
+    keepAlive: true,
+    allowExitOnIdle: isServerlessRuntime(),
+  };
+}
+
 function getPgPool(): pg.Pool {
   const connStr = getPostgresConnectionString();
   if (!connStr) {
@@ -162,18 +199,12 @@ function getPgPool(): pg.Pool {
     if (globalThis.__emaraPgPool) {
       globalThis.__emaraPgPool.end().catch(() => undefined);
     }
-    const isLocal = /localhost|127\.0\.0\.1/i.test(connStr);
-    const sslDisabled = /[?&]sslmode=disable\b/i.test(connStr);
-    const pool = new pg.Pool({
-      connectionString: connStr,
-      ssl: isLocal || sslDisabled ? false : { rejectUnauthorized: false },
-      max: isServerlessRuntime() ? 5 : 8,
-      idleTimeoutMillis: 15_000,
-      connectionTimeoutMillis: 15_000,
-      allowExitOnIdle: isServerlessRuntime(),
-    });
+    const pool = new pg.Pool(normalizePgPoolConfig(connStr));
     pool.on('error', (err) => {
       console.error('PostgreSQL pool error:', err);
+      if (globalThis.__emaraPgPool === pool) {
+        globalThis.__emaraPgPool = undefined;
+      }
     });
     globalThis.__emaraPgPool = pool;
     globalThis.__emaraPgConnStr = connStr;
@@ -183,20 +214,19 @@ function getPgPool(): pg.Pool {
 
 function getSqlite(): Database.Database {
   if (!sqliteInstance) {
-    let BetterSqlite: typeof Database;
     try {
-      BetterSqlite = require('better-sqlite3') as typeof Database;
+      const BetterSqlite = require('better-sqlite3') as typeof Database;
+      const dataDir = resolveWritableDataDir();
+      const dbPath = path.join(dataDir, 'platform.db');
+      sqliteInstance = new BetterSqlite(dbPath);
+      sqliteInstance.pragma('journal_mode = WAL');
+      sqliteInstance.pragma('foreign_keys = ON');
     } catch (err) {
       throw new Error(
         'بيئة التشغيل الحالية تتطلب ربط قاعدة بيانات PostgreSQL عبر متغير البيئة STORAGE_URL أو POSTGRES_URL أو DATABASE_URL.',
         { cause: err }
       );
     }
-    const dataDir = resolveWritableDataDir();
-    const dbPath = path.join(dataDir, 'platform.db');
-    sqliteInstance = new BetterSqlite(dbPath);
-    sqliteInstance.pragma('journal_mode = WAL');
-    sqliteInstance.pragma('foreign_keys = ON');
   }
   return sqliteInstance;
 }
@@ -212,7 +242,8 @@ function makePgClient(queryable: pg.Pool | pg.PoolClient): DbClient {
       return res.rows as T[];
     },
     async run(sql: string, ...params: unknown[]): Promise<RunResult> {
-      const finalSql = shouldReturnIdOnInsert(sql) ? `${toPgSql(sql)} RETURNING id` : toPgSql(sql);
+      const pgSql = toPgSql(sql).replace(/;\s*$/, '');
+      const finalSql = shouldReturnIdOnInsert(sql) ? `${pgSql} RETURNING id` : pgSql;
       const res = await queryable.query(finalSql, params);
       const insertedId = res.rows[0]?.id !== undefined ? Number(res.rows[0].id) : 0;
       return {

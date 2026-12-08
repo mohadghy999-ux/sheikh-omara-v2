@@ -1196,20 +1196,20 @@ export async function transcribeArabicVoice(params: {
   }
 }
 
-function cleanTextForSpeech(text: string): string {
+function cleanTextForSpeech(text: string, maxChars = 1200): string {
   return text
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/[*_`#>~]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, 900);
+    .slice(0, maxChars);
 }
 
-export async function synthesizeArabicSpeech(text: string): Promise<string | null> {
+export async function synthesizeArabicSpeech(text: string, maxChars = 1200): Promise<string | null> {
   const ttsAi = getTtsClient();
   if (!ttsAi) return null;
 
-  const spokenText = cleanTextForSpeech(text);
+  const spokenText = cleanTextForSpeech(text, maxChars);
   if (!spokenText) return null;
 
   try {
@@ -1379,22 +1379,32 @@ export async function askQuranAssistant(params: {
 
 export type TourSceneKey =
   | 'intro_auth'
-  | 'sheikh_security'
+  | 'topbar_overview'
+  | 'students_bar'
   | 'wirds_grading'
+  | 'teachers_groups'
   | 'attendance_cron'
   | 'points_rewards'
   | 'ai_voice_control'
-  | 'community_support'
-  | 'team_database_lock';
+  | 'student_portal'
+  | 'community_support_team';
 
 export type TourFocusRole = 'all' | 'sheikh_teacher' | 'student' | 'team';
+
+export interface TourButtonStep {
+  targetId: string;
+  buttonLabel: string;
+  explanation: string;
+}
 
 export interface PlatformTourScene {
   id: string;
   sceneKey: TourSceneKey;
+  sidebarLabel: string;
   title: string;
   badge: string;
   summaryPoints: string[];
+  buttonSteps: TourButtonStep[];
   narration: string;
   durationHintSec: number;
 }
@@ -1411,14 +1421,252 @@ export interface PlatformTourScript {
 
 const VALID_SCENE_KEYS: TourSceneKey[] = [
   'intro_auth',
-  'sheikh_security',
+  'topbar_overview',
+  'students_bar',
   'wirds_grading',
+  'teachers_groups',
   'attendance_cron',
   'points_rewards',
   'ai_voice_control',
-  'community_support',
-  'team_database_lock',
+  'student_portal',
+  'community_support_team',
 ];
+
+const SIDEBAR_LABELS: Record<TourSceneKey, string> = {
+  intro_auth: 'بوابة الدخول',
+  topbar_overview: 'لوحة القيادة',
+  students_bar: 'إدارة الطلاب',
+  wirds_grading: 'الحلقات والتسميع',
+  teachers_groups: 'إدارة المعلمين',
+  attendance_cron: 'الحضور والغياب',
+  points_rewards: 'النقاط والمكافآت',
+  ai_voice_control: 'المساعد الذكي',
+  student_portal: 'لوحة الطالب',
+  community_support_team: 'الدعم والأمان والفريق',
+};
+
+const CANONICAL_BUTTON_STEPS: Record<TourSceneKey, TourButtonStep[]> = {
+  intro_auth: [
+    {
+      targetId: 'role_tabs',
+      buttonLabel: 'تبويبات الصلاحيات (طالب · معلم · شيخ · فريق العمل)',
+      explanation: 'تختار من هنا نوع حسابك قبل الدخول؛ الطالب بكود STD، والمعلم بكود tch_، والشيخ بالاسم والهاتف، وفريق العمل برمز التطوير.',
+    },
+    {
+      targetId: 'auth_inputs',
+      buttonLabel: 'حقول الدخول وأيقونة العين لكلمة المرور',
+      explanation: 'اكتب اسم المستخدم أو كود الطالب أو رقم الهاتف مع كلمة المرور، واضغط أيقونة العين لإظهار كلمة المرور والتأكد منها قبل الدخول.',
+    },
+    {
+      targetId: 'login_submit',
+      buttonLabel: 'زر «دخول» وزر «إنشاء حساب جديد»',
+      explanation: 'زر دخول يفتح لوحتك فوراً مع حفظ الجلسة، بينما زر إنشاء حساب جديد ينقلك لتسجيل طالب جديد أو تقديم طلب انضمام معلم.',
+    },
+    {
+      targetId: 'quick_accounts',
+      buttonLabel: 'الحسابات المرتبطة و«فيديو الشرح» و«تثبيت التطبيق»',
+      explanation: 'تظهر هنا حسابات الطلاب المرتبطة على نفس الجهاز (حتى 3 حسابات) للدخول بنقرة واحدة، مع أزرار تثبيت التطبيق ومشاهدة فيديو الشرح.',
+    },
+  ],
+  topbar_overview: [
+    {
+      targetId: 'top_tour',
+      buttonLabel: 'زر «فيديو شرح المنصة»',
+      explanation: 'زر أزرق ثابت في أعلى المنصة يفتح هذا الدليل التفاعلي بالذكاء الاصطناعي لتصفح شرح كل زر في أي وقت.',
+    },
+    {
+      targetId: 'top_notif',
+      buttonLabel: 'زر جرس الإشعارات',
+      explanation: 'للشيخ وفريق العمل؛ يفتح نافذة إرسال إشعار فوري للجميع أو لحلقة معينة أو لطالب محدد ويصل في نفس اللحظة.',
+    },
+    {
+      targetId: 'top_refresh',
+      buttonLabel: 'زر «تحديث»',
+      explanation: 'يعيد تحميل أحدث الإحصائيات والطلاب والحضور والنقاط مباشرة من الخادم مع استمرار التحديث التلقائي المباشر.',
+    },
+    {
+      targetId: 'top_add_logout',
+      buttonLabel: 'زرا «إضافة حساب» و«خروج»',
+      explanation: 'زر إضافة حساب يرجعك لبوابة الدخول لفتح حساب آخر على المنصة، وزر خروج ينهي جلستك الحالية بأمان تام.',
+    },
+  ],
+  students_bar: [
+    {
+      targetId: 'btn_add_student',
+      buttonLabel: 'نموذج وزر «إضافة طالب وتفعيله فوراً»',
+      explanation: 'أدخل اسم الطالب وهاتفه وعمره واختر هل هو خاتم للقرآن أم لا وحلقته، وبالضغط يتم إنشاء كوده واسم مستخدمه وتفعيله فوراً.',
+    },
+    {
+      targetId: 'btn_open_wirds',
+      buttonLabel: 'زر «تقييم الماضي واللوح» على شريط الطالب',
+      explanation: 'بضغطة على أي طالب أو هذا الزر تُفتح بطاقة التسميع اليومي الخاصة به مباشرة لوضع أوراده ورصد درجاته.',
+    },
+    {
+      targetId: 'btn_att_present_absent',
+      buttonLabel: 'زرا الحضور السريع: «حاضر» و«غائب (-20)»',
+      explanation: 'سجل حضور الطالب أو غيابه من نفس الشريط بضغطة واحدة؛ وعند اختيار غائب يُخصم 20 نقطة تلقائياً من رصيده.',
+    },
+    {
+      targetId: 'btn_att_excused_actions',
+      buttonLabel: 'أزرار «بعذر» و«إيقاف / تفعيل» و«حذف»',
+      explanation: 'زر بعذر يوثق العذر ويسترد الـ20 نقطة المخصومة تلقائياً بالمعاملة العكسية، وتتيح أزرار الحالة تعليق الحساب أو تفعيله.',
+    },
+  ],
+  wirds_grading: [
+    {
+      targetId: 'btn_toggle_khatem',
+      buttonLabel: 'زر تبديل حالة الطالب «خاتم / غير خاتم»',
+      explanation: 'يحوّل مسار الطالب بنقرة واحدة؛ فالطالب الخاتم يظهر له قسم الماضي للمراجعة فقط، وغير الخاتم يظهر له الماضي واللوح معاً.',
+    },
+    {
+      targetId: 'btn_add_wird_draft',
+      buttonLabel: 'أزرار «إضافة ماضي» و«إضافة لوح جديد» و«حفظ وإرسال»',
+      explanation: 'تضيف بها أكثر من مقطع تسميع في نفس اليوم مع ملاحظات وتاريخ مستهدف، ثم تضغط حفظ وإرسال ليظهر فوراً في صفحة الطالب.',
+    },
+    {
+      targetId: 'btn_grade_numbers',
+      buttonLabel: 'أزرار رصد الدرجة السريعة «10 / 9 / 8 / 7»',
+      explanation: 'ترصد درجة الطالب فورياً وتضيف نقاط الحفظ اليومي لحسابه مع تسجيل المقيّم وتوقيت التقييم تلقائياً.',
+    },
+    {
+      targetId: 'btn_grade_repeat_next',
+      buttonLabel: 'زر «إعادة» وخانة «حفظ الغد» وزر «حذف»',
+      explanation: 'اختيار «إعادة» يرحّل نفس المقرر تلقائياً ليوم الغد دون حذف السجل، وتساعدك خانة الغد في كتابة المقرر التالي مباشرة.',
+    },
+  ],
+  teachers_groups: [
+    {
+      targetId: 'btn_teacher_approve',
+      buttonLabel: 'أزرار «اعتماد وتفعيل» و«تعليق / حذف» المعلمين',
+      explanation: 'في تبويب إدارة المعلمين يعتمد الشيخ طلبات المعلمين الجدد لتفعيل دخولهم، أو يعلق أي حساب عند الحاجة.',
+    },
+    {
+      targetId: 'btn_create_group',
+      buttonLabel: 'نموذج وزر «إنشاء حلقة جديدة»',
+      explanation: 'أنشئ حلقة تحفيظ وحدد المعلم المسؤول وأيام الانعقاد والهدف اليومي من الصفحات ليختارها الطلاب عند التسجيل.',
+    },
+    {
+      targetId: 'btn_assign_task',
+      buttonLabel: 'أزرار «تسجيل تسميع مخصص» و«إرسال واجب»',
+      explanation: 'من تبويب الحلقات يمكنك تسجيل تسميع مخصص بالآيات والتكرار أو إرسال واجب وتكليف لحلقة كاملة أو طالب معين.',
+    },
+    {
+      targetId: 'btn_reg_toggles',
+      buttonLabel: 'مفاتيح «فتح تسجيل الطلاب والمعلمين» وزر «حفظ»',
+      explanation: 'من تبويب إدارة التسجيل تفتح أو تغلق استقبال حسابات جديدة للطلاب أو المعلمين بضغطة واحدة وتُحفظ فوراً.',
+    },
+  ],
+  attendance_cron: [
+    {
+      targetId: 'btn_cron_cycle',
+      buttonLabel: 'مؤشر الدورة اليومية (تجدد تلقائي 3:00 صباحاً بتوقيت القاهرة)',
+      explanation: 'تتجدد صفحة اليوم الدراسي تلقائياً الساعة الثالثة فجراً بتوقيت القاهرة لبدء تسجيل حضور وتسميع اليوم الجديد بدقة.',
+    },
+    {
+      targetId: 'btn_mark_attendance',
+      buttonLabel: 'نموذج وزر «اعتماد الحضور والغياب بالتاريخ»',
+      explanation: 'اختر الطالب والتاريخ والحالة (حاضر أو غائب أو بعذر) واكتب السبب ثم اضغط اعتماد لتحديث السجل والنقاط فوراً.',
+    },
+    {
+      targetId: 'btn_add_holiday',
+      buttonLabel: 'نموذج وزر «إضافة عطلة رسمية»',
+      explanation: 'سجل تواريخ الإجازات والأعياد الرسمية ليتم استثناء هذه الأيام تلقائياً من احتساب الغياب على جميع الطلاب.',
+    },
+    {
+      targetId: 'btn_absence_ledger',
+      buttonLabel: 'جدول «دفتر خصومات الغياب والمعاملات العكسية»',
+      explanation: 'يعرض بشفافية كل خصم (-20 نقطة) مع توضيح ما إذا كان نشطاً أو تم استرداده (+20 نقطة) بعد تقديم العذر.',
+    },
+  ],
+  points_rewards: [
+    {
+      targetId: 'btn_points_adjust',
+      buttonLabel: 'نموذج «تسجيل معاملة النقاط» واستعراض السجل',
+      explanation: 'أضف مكافأة تشجيعية أو خصم تكرار (-5) أو تعديل إداري لأي طالب مع كتابة السبب والاطلاع على كشف نقاطه الكامل.',
+    },
+    {
+      targetId: 'btn_create_reward',
+      buttonLabel: 'نموذج وزر «إضافة مكافأة جديدة» مع صورة',
+      explanation: 'أضف جائزة جديدة لكتالوج المنصة مع تحديد قيمتها بالنقاط وعدد القطع المتاحة وإرفاق صورة توضيحية لها.',
+    },
+    {
+      targetId: 'btn_reward_approve_reject',
+      buttonLabel: 'أزرار «اعتماد» و«رفض» طلبات المكافآت',
+      explanation: 'عند طلب الطالب لجائزة يظهر طلبه هنا؛ وبالضغط على اعتماد تُخصم النقاط وتُحجز الجائزة، أو رفض لإعادة النقاط للطالب.',
+    },
+    {
+      targetId: 'btn_delete_reward',
+      buttonLabel: 'زر «حذف الجائزة»',
+      explanation: 'لإزالة أي جائزة انتهت كميتها أو لم تعد متاحة في المتجر من قائمة المكافآت الظاهرة للطلاب.',
+    },
+  ],
+  ai_voice_control: [
+    {
+      targetId: 'btn_ai_mic',
+      buttonLabel: 'زر «الميكروفون» (الإدخال الصوتي العربي)',
+      explanation: 'اضغط وتحدث بالعربية بصوتك مباشرة؛ يقوم النموذج بتفريغ كلامك نصياً وتنفيذه كسؤال تجويد أو أمر إداري للشيخ.',
+    },
+    {
+      targetId: 'btn_ai_send_quick',
+      buttonLabel: 'زر «إرسال» وأزرار «الأوامر السريعة الجاهزة»',
+      explanation: 'اختصر الوقت بضغط أوامر جاهزة مثل عرض ملخص اليوم أو تعديل نقاط أو تحضير طالب، فينفذ الذكاء الاصطناعي الأداة فعلياً.',
+    },
+    {
+      targetId: 'btn_ai_speak_mute',
+      buttonLabel: 'زرا «سماع الرد صوتياً» و«إيقاف القراءة»',
+      explanation: 'يحول رد المساعد الذكي إلى صوت عربي طبيعي مسموع، ويمكنك كتمه أو إعادة سماعه في أي وقت.',
+    },
+    {
+      targetId: 'btn_ai_rules_save',
+      buttonLabel: 'مفاتيح «تفعيل المساعد» وقواعده وزر «حفظ»',
+      explanation: 'من إدارة المساعد الذكي يتحكم الشيخ والفريق في تشغيل المساعد وتعديل تعليماته العامة وصلاحيات تنفيذ الأوامر.',
+    },
+  ],
+  student_portal: [
+    {
+      targetId: 'btn_std_tabs',
+      buttonLabel: 'شريط تبويبات الطالب السريعة',
+      explanation: 'يتنقل الطالب بين لوحة الطالب، الماضي واللوح، النقاط والحضور، المكافآت، جروب المنصة، الدعم الفني، الإشعارات، وحسابي.',
+    },
+    {
+      targetId: 'btn_std_redeem',
+      buttonLabel: 'زر «طلب الجائزة الآن» في صفحة المكافآت',
+      explanation: 'يستعرض الطالب الجوائز المتاحة وعدد نقاطها، وبضغطة زر يرسل طلب استبدال جائزة فور اكتمال رصيده.',
+    },
+    {
+      targetId: 'btn_std_switcher',
+      buttonLabel: 'زر «تبديل الحساب (3/3)»',
+      explanation: 'ميزة مخصصة للأسرة لربط حتى 3 حسابات طلاب على نفس الهاتف والتبديل بين حسابات الأبناء بلمسة واحدة دون خروج.',
+    },
+    {
+      targetId: 'btn_std_add_remove',
+      buttonLabel: 'أزرار «إضافة حساب طالب آخر» و«إزالة»',
+      explanation: 'تتيح ربط حساب طالب جديد بنفس الجهاز (بحد أقصى 3 حسابات) أو إزالة حساب مرتبط بنقرة واحدة.',
+    },
+  ],
+  community_support_team: [
+    {
+      targetId: 'btn_community_support',
+      buttonLabel: 'زرا «جروب المنصة» و«تواصل مع دعم المنصة»',
+      explanation: 'جروب المنصة يجمع الطلاب والمعلمين والشيخ بالرسائل والصور الفورية، وزر الدعم يفتح تذكرة مباشرة لفريق التطوير.',
+    },
+    {
+      targetId: 'btn_settings_security',
+      buttonLabel: 'أزرار «حفظ الإعدادات» و«تدوير رمز فريق التطوير»',
+      explanation: 'لضبط اسم المنصة وقيم نقاط الحفظ والتكرار والغياب، بينما ينفرد الشيخ المالك بزر تدوير أو تعطيل رمز فريق العمل.',
+    },
+    {
+      targetId: 'btn_team_tools',
+      buttonLabel: 'أزرار فريق التطوير (معاينة طالب · قاعدة البيانات · سجل التدقيق)',
+      explanation: 'تتيح لفريق العمل معاينة حساب أي طالب لحل مشكلته بتوثيق كامل، وفحص اتصال قاعدة PostgreSQL السحابية وسجل التدقيق.',
+    },
+    {
+      targetId: 'btn_team_lock',
+      buttonLabel: 'زر «قفل المنصة للتحديثات / إلغاء القفل»',
+      explanation: 'زر طوارئ وصيانة لفريق العمل يغلق المنصة أمام المستخدمين مؤقتاً أثناء التحديثات ويعيد فتحها فوراً عند الانتهاء.',
+    },
+  ],
+};
 
 function buildCuratedPlatformTourScript(
   academyName: string,
@@ -1428,134 +1676,208 @@ function buildCuratedPlatformTourScript(
     {
       id: 'scene_1_intro_auth',
       sceneKey: 'intro_auth',
-      title: 'بوابة الدخول وتعدد الحسابات وتطبيق الموبايل',
-      badge: 'بوابة الدخول',
+      sidebarLabel: SIDEBAR_LABELS.intro_auth,
+      title: 'بوابة الدخول وتبويبات الصلاحيات والحسابات السريعة',
+      badge: 'الشاشة الأولى',
       summaryPoints: [
-        'دخول مستقل للطالب والمعلم والشيخ وفريق التطوير',
-        'ربط حتى 3 حسابات طلاب على نفس الجهاز والتبديل الفوري',
-        'دعم التثبيت كتطبيق PWA متجاوب على الهاتف والحاسوب',
+        'اختيار تبويب الطالب أو المعلم أو الشيخ أو فريق العمل',
+        'حقول الدخول مع أيقونة إظهار كلمة المرور وإنشاء حساب جديد',
+        'الدخول السريع حتى 3 طلاب على الجهاز وتثبيت التطبيق PWA',
       ],
+      buttonSteps: CANONICAL_BUTTON_STEPS.intro_auth,
       narration:
-        'أهلاً بكم في منصة تحفيظ القرآن الكريم. تبدأ التجربة من بوابة الدخول الموحدة التي توفر أربع بوابات مستقلة للطالب والمعلم وفضيلة الشيخ وفريق التطوير. كما يمكن لولي الأمر ربط حتى ثلاثة حسابات طلاب على نفس الجهاز والتبديل بينها فوراً وتثبيت المنصة كتطبيق على الهاتف.',
-      durationHintSec: 15,
+        'أهلاً بكم في جولة نموذج الذكاء الاصطناعي داخل منصة دار القرآن الكريم. نبدأ من بوابة الدخول: في الأعلى أربعة أزرار للتبويب بين الطالب والمعلم والشيخ وفريق العمل. بعد كتابة بياناتك وتجربة أيقونة العين لإظهار كلمة المرور، تضغط زر دخول أو زر إنشاء حساب جديد، كما تجد بالأسفل أزرار الدخول السريع لثلاثة حسابات طلاب وزر تثبيت التطبيق وزر فيديو الشرح.',
+      durationHintSec: 22,
     },
     {
-      id: 'scene_2_sheikh_security',
-      sceneKey: 'sheikh_security',
-      title: 'لوحة الشيخ المالك وحماية الصلاحيات',
-      badge: 'القيادة والأمان',
+      id: 'scene_2_topbar_overview',
+      sceneKey: 'topbar_overview',
+      sidebarLabel: SIDEBAR_LABELS.topbar_overview,
+      title: 'الشريط العلوي وأزرار التنقل في لوحة القيادة',
+      badge: 'الشريط العلوي',
       summaryPoints: [
-        'ملكية حصرية محمية بالكامل لفضيلة الشيخ المالك',
-        'منع أي تعديل أو حذف لحساب الشيخ من أي طرف',
-        'تدوير رمز دخول فريق التطوير والتحكم بفتح التسجيل',
+        'زر فيديو شرح المنصة وجرس إرسال الإشعارات الفورية',
+        'زر تحديث الأرقام والبيانات مباشرة من الخادم',
+        'زرا إضافة حساب آخر وتسجيل الخروج الآمن',
       ],
+      buttonSteps: CANONICAL_BUTTON_STEPS.topbar_overview,
       narration:
-        'في لوحة المشرف العام يمتلك فضيلة الشيخ السيطرة الكاملة على المنصة، مع حماية تقنية تمنع أي جهة أخرى من تعديل حسابه أو حذفه. ويمكن للشيخ إدارة فتح وغلق تسجيل الطلاب والمعلمين وتدوير رمز فريق التطوير في أي وقت.',
-      durationHintSec: 14,
+        'بعد الدخول ننتقل إلى الشريط العلوي للوحة القيادة: أول زر هو فيديو شرح المنصة لفتح هذا الدليل، وبجانبه زر جرس الإشعارات لإرسال تنبيه فوري للطلاب أو الحلقات. ثم زر تحديث لجلب أحدث الإحصائيات، وأخيراً زر إضافة حساب لفتح حساب آخر بسهولة وزر خروج لإنهاء الجلسة بأمان.',
+      durationHintSec: 20,
     },
     {
-      id: 'scene_3_wirds_grading',
+      id: 'scene_3_students_bar',
+      sceneKey: 'students_bar',
+      sidebarLabel: SIDEBAR_LABELS.students_bar,
+      title: 'تبويب إدارة الطلاب وأزرار التحضير السريع من الشريط',
+      badge: 'إدارة الطلاب',
+      summaryPoints: [
+        'نموذج إضافة طالب جديد وتوليد كوده وتفعيله فوراً',
+        'فتح بطاقة الماضي واللوح مباشرة من شريط اسم الطالب',
+        'أزرار حاضر وغائب (-20) وبعذر (+20 عكسي) وإيقاف الحساب',
+      ],
+      buttonSteps: CANONICAL_BUTTON_STEPS.students_bar,
+      narration:
+        'نضغط من القائمة الجانبية على إدارة الطلاب: من الأعلى نملأ نموذج إضافة طالب جديد ونحدد هل هو خاتم للقرآن وحلقته ثم نضغط إنشاء وتفعيل فوراً. وعلى شريط كل طالب نجد زر تقييم الماضي واللوح، وبجانبه ثلاثة أزرار سريعة للحضور: حاضر، وغائب الذي يخصم عشرين نقطة، وبعذر الذي يستردها تلقائياً، إضافة لأزرار الإيقاف والحذف.',
+      durationHintSec: 22,
+    },
+    {
+      id: 'scene_4_wirds_grading',
       sceneKey: 'wirds_grading',
-      title: 'شريط الطلاب والتسميع والماضي واللوح',
+      sidebarLabel: SIDEBAR_LABELS.wirds_grading,
+      title: 'بطاقة التسميع اليومي (الماضي واللوح والدرجات والإعادة)',
       badge: 'التسميع اليومي',
       summaryPoints: [
-        'الضغط على أي طالب لفتح بطاقة التسميع الفورية',
-        'تحديد الماضي واللوح ورصد الدرجات من 10 إلى 7 أو إعادة',
-        'الترحيل التلقائي لليوم التالي عند اختيار إعادة',
+        'زر تبديل حالة الطالب بين خاتم (ماضي فقط) وغير خاتم',
+        'أزرار إضافة مقاطع الماضي واللوح وإرسالها لجدول الطالب',
+        'أزرار 10، 9، 8، 7 وزر إعادة للترحيل التلقائي للغد',
       ],
+      buttonSteps: CANONICAL_BUTTON_STEPS.wirds_grading,
       narration:
-        'يستطيع الشيخ والمعلم الدخول من شريط الطلاب مباشرة لتحديد مقدار الماضي واللوح لكل طالب ورصد درجته من عشرة إلى سبعة أو اختيار إعادة، حيث يتم ترحيل المقرر تلقائياً لليوم التالي مع مراعاة الطالب الخاتم بالماضي فقط.',
-      durationHintSec: 15,
+        'عند فتح بطاقة التسميع للطالب نرى زر تبديل حالة خاتم أو غير خاتم ليُخفي اللوح الجديد تلقائياً عن الخاتم. بعدها نستخدم أزرار إضافة ماضي وإضافة لوح جديد ثم حفظ وإرسال. وعند سماع التلاوة نضغط مباشرة على أزرار الدرجات من عشرة إلى سبعة، أو نضغط زر إعادة ليرحّل المقرر تلقائياً ليوم الغد، مع خانة كتابة حفظ الغد وزر الحذف.',
+      durationHintSec: 23,
     },
     {
-      id: 'scene_4_attendance_cron',
+      id: 'scene_5_teachers_groups',
+      sceneKey: 'teachers_groups',
+      sidebarLabel: SIDEBAR_LABELS.teachers_groups,
+      title: 'إدارة المعلمين والحلقات وإعدادات فتح التسجيل',
+      badge: 'المعلمون والحلقات',
+      summaryPoints: [
+        'أزرار اعتماد وتفعيل المعلمين الجدد أو تعليقهم',
+        'إنشاء الحلقات وتعيين المعلم وهدف الصفحات اليومي',
+        'مفاتيح فتح وغلق تسجيل الطلاب والمعلمين الفوري',
+      ],
+      buttonSteps: CANONICAL_BUTTON_STEPS.teachers_groups,
+      narration:
+        'نقلب الآن إلى إدارة المعلمين والحلقات: يضغط الشيخ على زر اعتماد وتفعيل لقبول المعلمين الجدد، ثم في تبويب الحلقات نضغط إنشاء حلقة جديدة لتحديد اسمها ومعلمها وأيامها، كما تتيح أزرار التسميع المخصص والواجب متابعة إضافية. وفي تبويب إدارة التسجيل نجد مفاتيح فتح أو إغلاق تسجيل الطلاب والمعلمين وزر حفظ.',
+      durationHintSec: 21,
+    },
+    {
+      id: 'scene_6_attendance_cron',
       sceneKey: 'attendance_cron',
-      title: 'نظام الحضور والغياب وتجدد اليوم 3 صباحاً',
-      badge: 'الحضور والغياب',
+      sidebarLabel: SIDEBAR_LABELS.attendance_cron,
+      title: 'إدارة الحضور والغياب والعطلات وتجدد 3 صباحاً',
+      badge: 'الحضور والعطلات',
       summaryPoints: [
         'تجدد اليوم الدراسي تلقائياً الساعة 3:00 صباحاً بتوقيت القاهرة',
-        'تحديد حاضر أو غائب أو بعذر مباشرة من شريط الطالب',
-        'خصم 20 نقطة عند الغياب واستردادها تلقائياً عند التصحيح',
+        'نموذج تسجيل الحضور والغياب بتاريخ محدد وسبب واضح',
+        'إضافة العطلات الرسمية ودفتر خصومات الغياب العكسية',
       ],
+      buttonSteps: CANONICAL_BUTTON_STEPS.attendance_cron,
       narration:
-        'تعتمد المنصة على توقيت القاهرة في تجديد اليوم الدراسي تلقائياً كل يوم الساعة الثالثة صباحاً. ومن شريط اسم الطالب يتم تسجيل الحضور أو الغياب أو العذر، مع خصم عشرين نقطة تلقائياً عند الغياب واستردادها بالمعاملة العكسية عند تصحيح الحالة.',
-      durationHintSec: 16,
+        'في تبويب الحضور والغياب تتجدد صفحة اليوم الدراسي تلقائياً الساعة الثالثة صباحاً بتوقيت القاهرة. نختار الطالب والتاريخ والحالة ثم نضغط زر اعتماد الحالة. وبالأسفل نستخدم نموذج إضافة عطلة رسمية حتى لا يُحتسب غياب في الإجازات، ويظهر دفتر خصومات الغياب لتتبع كل خصم وكل معاملة استرداد عكسية.',
+      durationHintSec: 21,
     },
     {
-      id: 'scene_5_points_rewards',
+      id: 'scene_7_points_rewards',
       sceneKey: 'points_rewards',
-      title: 'نظام النقاط والمكافآت وتنظيم الحلقات',
-      badge: 'التحفيز والحلقات',
+      sidebarLabel: SIDEBAR_LABELS.points_rewards,
+      title: 'أزرار إدارة النقاط وكتالوج الجوائز واعتماد المكافآت',
+      badge: 'النقاط والمكافآت',
       summaryPoints: [
-        'نقاط الحفظ اليومي مع خصم التكرار بشفافية كاملة',
-        'كتالوج الجوائز وطلبات الاستبدال الموثقة للطلاب',
-        'إدارة الحلقات القرآنية واعتماد حسابات المعلمين',
+        'منح نقاط المكافأة أو خصم التكرار (-5) مع كشف السجل',
+        'إضافة جائزة جديدة بصورة وتكلفة نقاط ومخزون محدد',
+        'أزرار اعتماد أو رفض طلبات المكافآت وحذف الجائزة',
       ],
+      buttonSteps: CANONICAL_BUTTON_STEPS.points_rewards,
       narration:
-        'يحصل كل طالب على سجل شفاف للنقاط يجمع نقاط الحفظ اليومي والمكافآت ويحسب خصم التكرار بدقة، مع كتالوج جوائز لتحفيز الطلاب وتقديم طلبات المكافآت، إلى جانب تنظيم الحلقات واعتماد المعلمين الجدد.',
-      durationHintSec: 14,
+        'ننتقل لتبويب إدارة النقاط والمكافآت: نحدد الطالب ونوع المعاملة سواء مكافأة أو خصم تكرار خمس نقاط أو تعديل إداري ثم نضغط تسجيل المعاملة. وفي تبويب الجوائز نضيف مكافأة جديدة بصورة ونحدد تكلفتها بالنقاط، وعندما يطلب الطالب جائزة نضغط زر اعتماد لخصم نقاطه أو رفض لإلغاء الطلب، مع توفر زر حذف الجائزة.',
+      durationHintSec: 22,
     },
     {
-      id: 'scene_6_ai_voice_control',
+      id: 'scene_8_ai_voice_control',
       sceneKey: 'ai_voice_control',
-      title: 'المساعد الصوتي الذكي والأوامر المباشرة',
-      badge: 'الذكاء الاصطناعي',
+      sidebarLabel: SIDEBAR_LABELS.ai_voice_control,
+      title: 'المساعد الصوتي الذكي وأزرار التحكم بالقواعد',
+      badge: 'المساعد الذكي',
       summaryPoints: [
-        'محادثة صوتية باللغة العربية وقراءة الرد صوتياً',
-        'تنفيذ أوامر الشيخ مباشرة على الطلاب والمعلمين',
-        'ضبط إعدادات المنصة والنقاط والحضور بالأمر الصوتي',
+        'زر الميكروفون للتحدث بالعربية وتفريغ الصوت فوراً',
+        'أزرار الإرسال والأوامر السريعة التنفيذية للشيخ',
+        'تشغيل الرد صوتياً ومفاتيح إدارة وقواعد المساعد',
       ],
+      buttonSteps: CANONICAL_BUTTON_STEPS.ai_voice_control,
       narration:
-        'يدعم المساعد الذكي التحدث الصوتي المباشر باللغة العربية، كما ينفذ أوامر فضيلة الشيخ فعلياً على المنصة كلها مثل تعديل الإعدادات وإدارة الطلاب والمعلمين والحضور والدرجات، ثم يرد بالصوت العربي الواضح.',
-      durationHintSec: 14,
+        'في قسم المساعد الذكي نضغط زر الميكروفون للتحدث بالعربية مباشرة، أو نختار من أزرار الأوامر السريعة الجاهزة ثم نضغط إرسال فينفذ المساعد أوامر الشيخ فعلياً على المنصة. كما يتيح زر سماع الرد صوتياً الاستماع للإجابة بصوت عربي واضح، ومن الإعدادات نضبط مفاتيح تفعيل المساعد وقواعده ثم نضغط حفظ.',
+      durationHintSec: 21,
     },
     {
-      id: 'scene_7_community_support',
-      sceneKey: 'community_support',
-      title: 'جروب المنصة الجماعي والدعم الفني الداخلي',
-      badge: 'التواصل والدعم',
+      id: 'scene_9_student_portal',
+      sceneKey: 'student_portal',
+      sidebarLabel: SIDEBAR_LABELS.student_portal,
+      title: 'جولة في لوحة الطالب وتبديل حتى 3 حسابات على الجهاز',
+      badge: 'بوابة الطالب',
       summaryPoints: [
-        'جروب جماعي فوري مع مشاركة الصور والتفاعل المباشر',
-        'تذاكر دعم فني بين الطالب وفريق التطوير بالصور',
-        'معاينة إدارية موثقة لحل مشكلات الحسابات',
+        'تبويبات الماضي واللوح والنقاط والحضور والإشعارات وحسابي',
+        'زر طلب الجائزة الآن من كتالوج المكافآت',
+        'زر تبديل الحساب للتنقل بين 3 طلاب على نفس الجهاز',
       ],
+      buttonSteps: CANONICAL_BUTTON_STEPS.student_portal,
       narration:
-        'للتواصل السريع تضم المنصة جروب المنصة الجماعي لجميع الأعضاء مع إرسال الصور، إضافة إلى نظام تذاكر الدعم الفني الداخلي الذي يربط الطالب بفريق التطوير لحل أي مشكلة أو معاينة الحساب بتوثيق كامل في سجل التدقيق.',
-      durationHintSec: 14,
+        'والآن نقلب داخل واجهة الطالب: يرى الطالب في الأعلى وفي القائمة أزرار لوحة الطالب والماضي واللوح والنقاط والحضور والإشعارات وحسابي. وفي صفحة المكافآت يضغط زر طلب الجائزة الآن عند اكتمال نقاطه. كما يوجد زر تبديل الحساب لفتح نافذة التنقل السريع بين حتى ثلاثة إخوة على نفس الهاتف بأزرار إضافة حساب وإزالة.',
+      durationHintSec: 22,
     },
     {
-      id: 'scene_8_team_database_lock',
-      sceneKey: 'team_database_lock',
-      title: 'لوحة فريق التطوير والحفظ السحابي وقفل التحديثات',
-      badge: 'البنية والأمان',
+      id: 'scene_10_community_support_team',
+      sceneKey: 'community_support_team',
+      sidebarLabel: SIDEBAR_LABELS.community_support_team,
+      title: 'جروب المنصة والدعم الفني والأمان وأزرار فريق التطوير',
+      badge: 'الدعم والفريق',
       summaryPoints: [
-        'حفظ دائم على قاعدة بيانات PostgreSQL السحابية',
-        'تشخيص الأعطال وفحص سلامة البيانات وسجل التدقيق',
-        'زر قفل المنصة مؤقتاً وقت التحديثات لحين انتهاء الصيانة',
+        'أزرار جروب المنصة الجماعي وفتح تذاكر دعم الطلاب بالصور',
+        'حفظ إعدادات المنصة وتدوير رمز فريق العمل من حساب الشيخ',
+        'أدوات الفريق: معاينة طالب وقاعدة PostgreSQL وزر قفل المنصة',
       ],
+      buttonSteps: CANONICAL_BUTTON_STEPS.community_support_team,
       narration:
-        'وتختص لوحة فريق التطوير بأدوات التشغيل الدائم عبر قاعدة بيانات سحابية تحفظ جميع البيانات باستمرار، مع أدوات تشخيص الأعطال وسجل التدقيق وزر قفل المنصة الذي يغلق الدخول مؤقتاً وقت التحديثات حتى يعيد الفريق فتحها.',
-      durationHintSec: 15,
+        'في المحطة الأخيرة نستعرض زر جروب المنصة للدردشة الجماعية وزر تواصل مع دعم المنصة لرفع المشكلات بالصور. ومن إعدادات الأمان ينفرد الشيخ بزر تدوير أو تعطيل رمز فريق العمل. وأخيراً يملك فريق التطوير أزرار معاينة حساب الطالب، وفحص قاعدة البيانات السحابية، وسجل التدقيق، وزر قفل المنصة للتحديثات عند الصيانة.',
+      durationHintSec: 23,
     },
   ];
 
+  const sceneByKey = new Map(allScenes.map((s) => [s.sceneKey, s]));
+  const pick = (keys: TourSceneKey[]) => keys.map((k) => sceneByKey.get(k)!).filter(Boolean);
+
   const selected =
-    focusRole === 'sheikh_teacher'
-      ? [allScenes[1], allScenes[2], allScenes[3], allScenes[4], allScenes[5], allScenes[6]]
-      : focusRole === 'student'
-      ? [allScenes[0], allScenes[2], allScenes[3], allScenes[4], allScenes[5], allScenes[6]]
+    focusRole === 'student'
+      ? pick([
+          'intro_auth',
+          'student_portal',
+          'wirds_grading',
+          'attendance_cron',
+          'points_rewards',
+          'ai_voice_control',
+          'community_support_team',
+        ])
+      : focusRole === 'sheikh_teacher'
+      ? pick([
+          'intro_auth',
+          'topbar_overview',
+          'students_bar',
+          'wirds_grading',
+          'teachers_groups',
+          'attendance_cron',
+          'points_rewards',
+          'ai_voice_control',
+          'community_support_team',
+        ])
       : focusRole === 'team'
-      ? [allScenes[0], allScenes[1], allScenes[5], allScenes[6], allScenes[7]]
+      ? pick([
+          'intro_auth',
+          'topbar_overview',
+          'students_bar',
+          'ai_voice_control',
+          'community_support_team',
+        ])
       : allScenes;
 
   return {
-    title: `فيديو الشرح التفاعلي — ${academyName}`,
-    subtitle: 'جولة مرئية ومسموعة بالذكاء الاصطناعي في جميع أقسام المنصة',
+    title: `جولة نموذج الذكاء الاصطناعي في ${academyName}`,
+    subtitle: 'شرح تفاعلي بالصوت والمؤشر الذكي لكل شاشة وكل زر في المنصة بالتفصيل',
     focusRole,
     model: 'gemini-3.8-flash-lite-tts',
     scriptSource: 'curated_fallback',
-    modelNotice:
-      'تم عرض السيناريو الإرشادي المعتمد مع التعليق الصوتي بالذكاء الاصطناعي نظراً لازدحام خادم النصوص مؤقتاً.',
+    modelNotice: null,
     scenes: selected,
   };
 }
@@ -1566,10 +1888,6 @@ export async function generatePlatformTourScript(params: {
   focusRole?: TourFocusRole;
 }): Promise<PlatformTourScript> {
   const ai = getAiClient();
-  if (!ai) {
-    throw new Error('خدمة الذكاء الاصطناعي غير متصلة بمفتاح API على الخادم حالياً.');
-  }
-
   const settings = await db.get<{ academy_name: string }>(
     'SELECT academy_name FROM platform_settings WHERE id = 1'
   );
@@ -1581,29 +1899,32 @@ export async function generatePlatformTourScript(params: {
       ? params.focusRole
       : 'all';
 
-  const focusInstruction =
-    focusRole === 'sheikh_teacher'
-      ? 'ركّز بشكل خاص على تجربة فضيلة الشيخ المالك والمعلمين: التسميع، الماضي واللوح، الحضور، الإعدادات، والمساعد الصوتي التنفيذي، في 6 مشاهد متسلسلة.'
-      : focusRole === 'student'
-      ? 'ركّز بشكل خاص على تجربة الطالب وولي الأمر: تعدد الحسابات على نفس الجهاز، متابعة الماضي واللوح، النقاط والمكافآت، جروب المنصة، والدعم الفني، في 6 مشاهد واضحة.'
-      : focusRole === 'team'
-      ? 'ركّز بشكل خاص على أدوات فريق التطوير: حفظ البيانات الدائم بـ PostgreSQL على السحابة، سجل التدقيق والتشخيص، معاينة حساب الطالب، وزر قفل المنصة وقت التحديثات، في 6 مشاهد.'
-      : 'قدّم جولة شاملة تغطي جميع أجزاء المنصة الثمانية دون استثناء، بترتيب منطقي ومشاهد متكاملة.';
+  if (!ai) {
+    return buildCuratedPlatformTourScript(academyName, focusRole);
+  }
+
+  const curatedBase = buildCuratedPlatformTourScript(academyName, focusRole);
+  const targetKeys = curatedBase.scenes.map((s) => s.sceneKey);
+
+  const buttonsCatalog = targetKeys
+    .map((key) => {
+      const steps = CANONICAL_BUTTON_STEPS[key]
+        .map((b) => `  - targetId="${b.targetId}" | الزر="${b.buttonLabel}" | المعنى="${b.explanation}"`)
+        .join('\n');
+      return `الشاشة [${key}] (${SIDEBAR_LABELS[key]}):\n${steps}`;
+    })
+    .join('\n\n');
 
   const systemPrompt = [
-    `أنت مخرج ومقدم فيديو تعريفي احترافي لـ «${academyName}».`,
-    'مهمتك كتابة سيناريو فيديو مرئي ومسموع باللغة العربية الفصحى الواضحة والسلسة يشرح كل جزء من المنصة بدقة تامة دون اختلاق ميزات غير موجودة.',
-    focusInstruction,
-    'الحقائق الدقيقة للمنصة التي يجب الالتزام بها في الشرح:',
-    '1) intro_auth: بوابة الدخول بأربع صلاحيات (طالب بكود STD أو اسم المستخدم، معلم tch_، الشيخ المالك بالاسم والهاتف وكلمة المرور، وفريق التطوير برمز الدخول)، مع دعم ربط حتى 3 حسابات طلاب على نفس الجهاز للتبديل الفوري وتثبيت المنصة كتطبيق PWA.',
-    '2) sheikh_security: لوحة الشيخ المالك والأمان؛ حساب المالك محمي بالكامل من التعديل أو الحذف من أي طرف، مع إمكانية تدوير رمز دخول فريق التطوير وإدارة فتح وغلق التسجيل.',
-    '3) wirds_grading: شريط الطلاب التفاعلي للتسميع؛ يفتح الشيخ أو المعلم أي طالب لتحديد الماضي واللوح ورصد الدرجات (10، 9، 8، 7، أو إعادة)، وعند اختيار إعادة يترحل الورد تلقائياً لليوم التالي، والطالب الخاتم يظهر له الماضي فقط.',
-    '4) attendance_cron: الحضور والغياب الذكي؛ يتجدد اليوم الدراسي تلقائياً الساعة 3:00 صباحاً بتوقيت القاهرة، ويمكن تحديد الحضور أو الغياب أو العذر من شريط اسم الطالب مباشرة، ويُخصم 20 نقطة عند الغياب وتُسترد تلقائياً بمعاملة عكسية عند تصحيح الحالة.',
-    '5) points_rewards: نظام النقاط والمكافآت والحلقات؛ احتساب نقاط الحفظ اليومي وخصم التكرار، دفتر معاملات شفاف لكل طالب، كتالوج الجوائز وطلبات الاستبدال، وتنظيم الحلقات القرآنية واعتماد المعلمين.',
-    '6) ai_voice_control: المساعد الصوتي الذكي بالذكاء الاصطناعي؛ يدعم التحدث الصوتي المباشر بالعربية والرد الصوتي المسموع، وبأمر الشيخ ينفذ الإجراءات فعلياً على إعدادات المنصة والطلاب والمعلمين والنقاط والحضور والأوراد.',
-    '7) community_support: جروب المنصة الجماعي المباشر مع إرسال الصور، وتذاكر الدعم الفني بين الطالب وفريق التطوير مع ميزة المعاينة الإدارية لحساب الطالب الموثقة في سجل التدقيق.',
-    '8) team_database_lock: لوحة فريق التطوير؛ الحفظ الدائم للبيانات على PostgreSQL للعمل الكامل على Vercel Serverless، تشخيص الأعطال، وزر قفل المنصة وقت التحديثات الذي يغلق الوصول مؤقتاً لحين انتهاء الصيانة.',
-    'شروط الصياغة الصوتية لكل مشهد (narration): 40 إلى 60 كلمة عربية مضبوطة وسهلة النطق، بلا رموز تنسيق أو إيموجي، وsummaryPoints تحتوي 3 نقاط مختصرة جداً للعرض البصري داخل الفيديو.',
+    `أنت نموذج الذكاء الاصطناعي المرشد داخل «${academyName}».`,
+    'تظهر في فيديو تفاعلي وأنت تتنقل فعلياً بمؤشر الذكاء الاصطناعي داخل شاشات المنصة الحقيقية، تضغط على التبويبات والأزرار واحداً تلو الآخر وتشرح وظيفة كل زر للمستخدم بالتفصيل وبأسلوب عربي فصيح واضح ومباشر.',
+    'الالتزام الصارم بترتيب الشاشات والأزرار التالية دون اختراع أزرار غير موجودة:',
+    buttonsCatalog,
+    'لكل مشهد من المشاهد المطلوبة:',
+    '1) اكتب title واضحاً بالعربية، وbadge من كلمتين.',
+    '2) اكتب summaryPoints من 3 نقاط مختصرة.',
+    '3) أرجع buttonSteps بنفس targetId المحددة لتلك الشاشة وبنفس الترتيب، مع buttonLabel دقيق وexplanation من 15 إلى 28 كلمة تشرح ما يحدث عند الضغط على الزر.',
+    '4) اكتب narration (60 إلى 95 كلمة عربية مضبوطة وسلسة بدون رموز تنسيق أو إيموجي) تتحدث فيه بصيغة المرشد الذي يضغط على الأزرار واحداً تلو الآخر ويشرح كل زر بالتفصيل.',
   ].join('\n');
 
   try {
@@ -1621,10 +1942,7 @@ export async function generatePlatformTourScript(params: {
               role: 'user',
               parts: [
                 {
-                  text:
-                    focusRole === 'all'
-                      ? 'أنشئ سيناريو فيديو متكامل من 8 مشاهد يشرح كل جزء من المنصة بوضوح واحترافية.'
-                      : `أنشئ سيناريو فيديو من 6 مشاهد مخصص حسب التركيز (${focusRole}) يشرح أجزاء المنصة المرتبطة به بوضوح واحترافية.`,
+                  text: `أنشئ سيناريو الفيديو التفاعلي للشاشات التالية بالترتيب الدقيق: ${targetKeys.join(', ')}. ركز على شرح كل زر بالضغط عليه خطوة بخطوة.`,
                 },
               ],
             },
@@ -1656,10 +1974,22 @@ export async function generatePlatformTourScript(params: {
                         type: Type.ARRAY,
                         items: { type: Type.STRING },
                       },
+                      buttonSteps: {
+                        type: Type.ARRAY,
+                        items: {
+                          type: Type.OBJECT,
+                          properties: {
+                            targetId: { type: Type.STRING },
+                            buttonLabel: { type: Type.STRING },
+                            explanation: { type: Type.STRING },
+                          },
+                          required: ['targetId', 'buttonLabel', 'explanation'],
+                        },
+                      },
                       narration: { type: Type.STRING },
                       durationHintSec: { type: Type.INTEGER },
                     },
-                    required: ['sceneKey', 'title', 'badge', 'summaryPoints', 'narration', 'durationHintSec'],
+                    required: ['sceneKey', 'title', 'badge', 'summaryPoints', 'buttonSteps', 'narration', 'durationHintSec'],
                   },
                 },
               },
@@ -1688,33 +2018,70 @@ export async function generatePlatformTourScript(params: {
     };
 
     if (!Array.isArray(parsed.scenes) || parsed.scenes.length === 0) {
-      throw new Error('لم يُرجع الذكاء الاصطناعي مشاهد صالحة للفيديو.');
+      return curatedBase;
     }
 
-    const sanitizedScenes: PlatformTourScene[] = parsed.scenes.slice(0, 10).map((s, idx) => {
-      const key =
-        s.sceneKey && VALID_SCENE_KEYS.includes(s.sceneKey as TourSceneKey)
-          ? (s.sceneKey as TourSceneKey)
-          : VALID_SCENE_KEYS[idx % VALID_SCENE_KEYS.length];
-      const narration =
-        typeof s.narration === 'string' && s.narration.trim()
-          ? cleanTextForSpeech(s.narration)
-          : 'شرح تفصيلي لجزء من أجزاء منصة تحفيظ القرآن الكريم.';
-      const points = Array.isArray(s.summaryPoints)
-        ? s.summaryPoints
+    const generatedByKey = new Map<TourSceneKey, Partial<PlatformTourScene>>();
+    for (const s of parsed.scenes) {
+      if (s.sceneKey && VALID_SCENE_KEYS.includes(s.sceneKey as TourSceneKey)) {
+        generatedByKey.set(s.sceneKey as TourSceneKey, s);
+      }
+    }
+
+    const mergedScenes: PlatformTourScene[] = curatedBase.scenes.map((fallbackScene, idx) => {
+      const aiScene = generatedByKey.get(fallbackScene.sceneKey);
+      if (!aiScene) return fallbackScene;
+
+      const canonicalSteps = CANONICAL_BUTTON_STEPS[fallbackScene.sceneKey];
+      const aiStepById = new Map(
+        (Array.isArray(aiScene.buttonSteps) ? aiScene.buttonSteps : [])
+          .filter((b): b is TourButtonStep => Boolean(b && typeof b.targetId === 'string'))
+          .map((b) => [b.targetId, b])
+      );
+
+      const mergedSteps: TourButtonStep[] = canonicalSteps.map((canon) => {
+        const aiBtn = aiStepById.get(canon.targetId);
+        return {
+          targetId: canon.targetId,
+          buttonLabel:
+            aiBtn?.buttonLabel && aiBtn.buttonLabel.trim().length > 2
+              ? aiBtn.buttonLabel.trim().slice(0, 80)
+              : canon.buttonLabel,
+          explanation:
+            aiBtn?.explanation && aiBtn.explanation.trim().length > 8
+              ? aiBtn.explanation.trim().slice(0, 220)
+              : canon.explanation,
+        };
+      });
+
+      const points = Array.isArray(aiScene.summaryPoints)
+        ? aiScene.summaryPoints
             .filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
-            .map((p) => p.trim().slice(0, 85))
-            .slice(0, 4)
+            .map((p) => p.trim().slice(0, 90))
+            .slice(0, 3)
         : [];
 
+      const narration =
+        typeof aiScene.narration === 'string' && aiScene.narration.trim().length > 20
+          ? cleanTextForSpeech(aiScene.narration, 1150)
+          : fallbackScene.narration;
+
       return {
-        id: `scene_${idx + 1}_${key}`,
-        sceneKey: key,
-        title: typeof s.title === 'string' && s.title.trim() ? s.title.trim().slice(0, 80) : `المشهد ${idx + 1}`,
-        badge: typeof s.badge === 'string' && s.badge.trim() ? s.badge.trim().slice(0, 40) : `الجزء ${idx + 1}`,
-        summaryPoints: points.length > 0 ? points : ['شرح عملي للواجهة والصلاحيات'],
+        id: `scene_${idx + 1}_${fallbackScene.sceneKey}`,
+        sceneKey: fallbackScene.sceneKey,
+        sidebarLabel: SIDEBAR_LABELS[fallbackScene.sceneKey],
+        title:
+          typeof aiScene.title === 'string' && aiScene.title.trim()
+            ? aiScene.title.trim().slice(0, 85)
+            : fallbackScene.title,
+        badge:
+          typeof aiScene.badge === 'string' && aiScene.badge.trim()
+            ? aiScene.badge.trim().slice(0, 40)
+            : fallbackScene.badge,
+        summaryPoints: points.length > 0 ? points : fallbackScene.summaryPoints,
+        buttonSteps: mergedSteps,
         narration,
-        durationHintSec: Math.max(8, Math.min(35, Number(s.durationHintSec) || 14)),
+        durationHintSec: Math.max(16, Math.min(36, Number(aiScene.durationHintSec) || fallbackScene.durationHintSec)),
       };
     });
 
@@ -1722,24 +2089,21 @@ export async function generatePlatformTourScript(params: {
       title:
         typeof parsed.title === 'string' && parsed.title.trim()
           ? parsed.title.trim()
-          : `فيديو الشرح التفاعلي — ${academyName}`,
+          : curatedBase.title,
       subtitle:
         typeof parsed.subtitle === 'string' && parsed.subtitle.trim()
           ? parsed.subtitle.trim()
-          : 'جولة مرئية ومسموعة بالذكاء الاصطناعي في جميع أقسام المنصة',
+          : curatedBase.subtitle,
       focusRole,
       model: usedModel,
       scriptSource: 'gemini_live',
       modelNotice: null,
-      scenes: sanitizedScenes,
+      scenes: mergedScenes,
     };
   } catch (err) {
     const errText = String(err);
     await logTechnical('warn', 'gemini_tour_video', 'استخدام السيناريو الإرشادي المعتمد مع التعليق الصوتي الذكي', errText);
-    if (/503|UNAVAILABLE|429|RESOURCE_EXHAUSTED|high demand|timeout|aborted/i.test(errText)) {
-      return buildCuratedPlatformTourScript(academyName, focusRole);
-    }
-    throw new Error('تعذر توليد سيناريو الفيديو بالذكاء الاصطناعي حالياً. يرجى المحاولة مرة أخرى.');
+    return curatedBase;
   }
 }
 
@@ -1748,7 +2112,7 @@ export async function synthesizeTourSceneAudio(text: string): Promise<string> {
   if (!ttsAi) {
     throw new Error('خدمة التعليق الصوتي بالذكاء الاصطناعي غير متصلة بمفتاح API على الخادم.');
   }
-  const cleaned = cleanTextForSpeech(text);
+  const cleaned = cleanTextForSpeech(text, 1250);
   if (!cleaned) {
     throw new Error('نص التعليق الصوتي فارغ.');
   }
@@ -1758,7 +2122,7 @@ export async function synthesizeTourSceneAudio(text: string): Promise<string> {
     return cached;
   }
 
-  const audioBase64 = await synthesizeArabicSpeech(cleaned);
+  const audioBase64 = await synthesizeArabicSpeech(cleaned, 1250);
   if (!audioBase64) {
     throw new Error('تعذر توليد التعليق الصوتي لهذا المشهد حالياً.');
   }
