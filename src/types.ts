@@ -165,3 +165,35 @@ export interface PlatformSettings {
   maintenance_mode: number;
   updated_at: string;
 }
+
+export interface LeaderboardEntry {
+  id: number;
+  rank: number;
+  student_code: string;
+  full_name: string;
+  group_id: number | null;
+  group_name: string | null;
+  is_khatem: number;
+  status: 'active' | 'suspended' | string;
+  avatar_url: string | null;
+  points_balance: number;
+  memorization_points: number;
+  rewards_points: number;
+  deduction_points: number;
+  present_days: number;
+}
+
+export interface LeaderboardPayload {
+  entries: LeaderboardEntry[];
+  groups: Array<{ id: number; name: string }>;
+  currentUserId: number | null;
+  summary: {
+    totalStudents: number;
+    activeStudents: number;
+    highestPoints: number;
+    averagePoints: number;
+    currentStudentRank: number | null;
+    currentStudentPoints: number | null;
+  };
+}
+

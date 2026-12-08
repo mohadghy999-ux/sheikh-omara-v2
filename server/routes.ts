@@ -28,6 +28,7 @@ import {
 } from './pointsAndAttendance.ts';
 import { broadcastCommunityEvent, broadcastSupportEvent } from './realtime.ts';
 import {
+  TourAudioError,
   askQuranAssistant,
   generatePlatformTourScript,
   synthesizeArabicSpeech,
@@ -1725,6 +1726,111 @@ export function registerRoutes(app: Express): void {
   );
 
   // ---------------------------------------------------------------------------
+  // PLATFORM-WIDE STUDENT LEADERBOARD (RANKED BY POINTS)
+  // ---------------------------------------------------------------------------
+  app.get(
+    '/api/leaderboard',
+    authenticate,
+    ah(async (req: AuthenticatedRequest, res) => {
+      const rawRows = await db.all<{
+        id: number;
+        student_code: string | null;
+        full_name: string;
+        group_id: number | null;
+        group_name: string | null;
+        is_khatem: number | null;
+        status: string;
+        avatar_url: string | null;
+        points_balance: number | string;
+        memorization_points: number | string;
+        rewards_points: number | string;
+        deduction_points: number | string;
+        present_days: number | string;
+      }>(
+        `SELECT
+          u.id,
+          u.student_code,
+          u.full_name,
+          u.group_id,
+          g.name AS group_name,
+          u.is_khatem,
+          u.status,
+          u.avatar_url,
+          COALESCE((SELECT SUM(pt.amount) FROM points_transactions pt WHERE pt.student_id = u.id), 0) AS points_balance,
+          COALESCE((SELECT SUM(pt.amount) FROM points_transactions pt WHERE pt.student_id = u.id AND pt.category = 'memorization'), 0) AS memorization_points,
+          COALESCE((SELECT SUM(pt.amount) FROM points_transactions pt WHERE pt.student_id = u.id AND pt.category = 'reward'), 0) AS rewards_points,
+          COALESCE((SELECT ABS(SUM(CASE WHEN pt.amount < 0 THEN pt.amount ELSE 0 END)) FROM points_transactions pt WHERE pt.student_id = u.id), 0) AS deduction_points,
+          COALESCE((SELECT COUNT(*) FROM attendance_records ar WHERE ar.student_id = u.id AND ar.status = 'present'), 0) AS present_days
+         FROM users u
+         LEFT JOIN groups g ON g.id = u.group_id
+         WHERE u.role = 'student'`
+      );
+
+      const groups = await db.all<{ id: number; name: string }>(
+        'SELECT id, name FROM groups ORDER BY id ASC'
+      );
+
+      const normalized = rawRows
+        .map((row) => ({
+          id: Number(row.id),
+          student_code: row.student_code || '',
+          full_name: row.full_name,
+          group_id: row.group_id ? Number(row.group_id) : null,
+          group_name: row.group_name || null,
+          is_khatem: Number(row.is_khatem) ? 1 : 0,
+          status: row.status || 'active',
+          avatar_url: row.avatar_url || null,
+          points_balance: Number(row.points_balance) || 0,
+          memorization_points: Number(row.memorization_points) || 0,
+          rewards_points: Number(row.rewards_points) || 0,
+          deduction_points: Number(row.deduction_points) || 0,
+          present_days: Number(row.present_days) || 0,
+        }))
+        .sort((a, b) => {
+          if (b.points_balance !== a.points_balance) return b.points_balance - a.points_balance;
+          if (b.memorization_points !== a.memorization_points) return b.memorization_points - a.memorization_points;
+          if (b.present_days !== a.present_days) return b.present_days - a.present_days;
+          return a.id - b.id;
+        });
+
+      let currentRank = 1;
+      const entries = normalized.map((item, idx) => {
+        if (idx > 0 && item.points_balance < normalized[idx - 1].points_balance) {
+          currentRank = idx + 1;
+        }
+        return {
+          ...item,
+          rank: currentRank,
+        };
+      });
+
+      const currentUserId =
+        req.auth!.impersonation?.studentId ??
+        (req.auth!.role === 'student' ? req.auth!.userId ?? null : null);
+
+      const currentStudentEntry = currentUserId
+        ? entries.find((e) => e.id === currentUserId) || null
+        : null;
+
+      const totalPointsSum = entries.reduce((acc, e) => acc + e.points_balance, 0);
+
+      res.json({
+        entries,
+        groups,
+        currentUserId,
+        summary: {
+          totalStudents: entries.length,
+          activeStudents: entries.filter((e) => e.status === 'active').length,
+          highestPoints: entries.length > 0 ? entries[0].points_balance : 0,
+          averagePoints: entries.length > 0 ? Math.round(totalPointsSum / entries.length) : 0,
+          currentStudentRank: currentStudentEntry ? currentStudentEntry.rank : null,
+          currentStudentPoints: currentStudentEntry ? currentStudentEntry.points_balance : null,
+        },
+      });
+    })
+  );
+
+  // ---------------------------------------------------------------------------
   // INTERNAL STUDENT SUPPORT CHAT
   // ---------------------------------------------------------------------------
   app.get(
@@ -2694,6 +2800,7 @@ export function registerRoutes(app: Express): void {
         details: `الطالب: ${student.full_name} | ${surahName.trim()} | +${earnedPoints} / -${repDeduction}`,
       });
 
+      broadcastCommunityEvent('platform:data_changed', { reason: 'memorization_recorded', studentId: sid });
       res.status(201).json({ id: txResult, earnedPoints, repDeduction });
     })
   );
@@ -2781,6 +2888,7 @@ export function registerRoutes(app: Express): void {
         impersonationSessionId: req.auth!.impersonation?.sessionId ?? null,
       });
 
+      broadcastCommunityEvent('platform:data_changed', { reason: 'attendance_updated', studentId: sid });
       res.json(result);
     })
   );
@@ -2864,6 +2972,7 @@ export function registerRoutes(app: Express): void {
         impersonationSessionId: req.auth!.impersonation?.sessionId ?? null,
       });
 
+      broadcastCommunityEvent('platform:data_changed', { reason: 'points_adjusted', studentId: sid });
       res.status(201).json({ id: Number(info.lastInsertRowid) });
     })
   );
@@ -3003,6 +3112,7 @@ export function registerRoutes(app: Express): void {
         type: status === 'approved' ? 'success' : 'warning',
       });
 
+      broadcastCommunityEvent('platform:data_changed', { reason: 'reward_decision', studentId: rr.student_id });
       res.json({ ok: true });
     })
   );
@@ -3499,13 +3609,14 @@ export function registerRoutes(app: Express): void {
       }
 
       const rawFocus = req.body?.focusRole;
+      const forceRefresh = Boolean(req.body?.forceRefresh);
       const focusRole: TourFocusRole =
         typeof rawFocus === 'string' && ['all', 'sheikh_teacher', 'student', 'team'].includes(rawFocus)
           ? (rawFocus as TourFocusRole)
           : 'all';
 
       try {
-        const script = await generatePlatformTourScript({ focusRole });
+        const script = await generatePlatformTourScript({ focusRole, forceRefresh });
         res.json(script);
       } catch (err) {
         res.status(400).json({
@@ -3543,7 +3654,8 @@ export function registerRoutes(app: Express): void {
         const audioBase64 = await synthesizeTourSceneAudio(text.trim());
         res.json({ audioBase64, audioMimeType: 'audio/wav' });
       } catch (err) {
-        res.status(400).json({
+        const status = err instanceof TourAudioError ? err.statusCode : 400;
+        res.status(status).json({
           error: err instanceof Error ? err.message : 'تعذر توليد التعليق الصوتي للمشهد.',
         });
       }
@@ -4118,6 +4230,7 @@ export function registerRoutes(app: Express): void {
         details: `${student.full_name} — ${typeLabel} (${wird.content_title}): ${normalized}`,
       });
 
+      broadcastCommunityEvent('platform:data_changed', { reason: 'wird_graded', studentId: wird.student_id });
       res.json({
         ok: true,
         isRepeat,

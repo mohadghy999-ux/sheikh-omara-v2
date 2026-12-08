@@ -729,6 +729,19 @@ const SQLITE_SCHEMA_SQL = `
     session_secret TEXT NOT NULL,
     created_at TEXT NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS tts_audio_cache (
+    cache_key TEXT PRIMARY KEY,
+    model_name TEXT NOT NULL,
+    audio_base64 TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS tour_script_cache (
+    focus_role TEXT PRIMARY KEY,
+    script_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
 `;
 
 const POSTGRES_SCHEMA_SQL = `
@@ -1115,6 +1128,19 @@ const POSTGRES_SCHEMA_SQL = `
     id INTEGER PRIMARY KEY CHECK (id = 1),
     session_secret TEXT NOT NULL,
     created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS tts_audio_cache (
+    cache_key TEXT PRIMARY KEY,
+    model_name TEXT NOT NULL,
+    audio_base64 TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS tour_script_cache (
+    focus_role TEXT PRIMARY KEY,
+    script_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
   );
 `;
 

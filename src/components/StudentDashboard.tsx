@@ -16,6 +16,7 @@ import {
   ShieldAlert,
   Sparkles,
   Trash2,
+  Trophy,
   UserCog,
   UserPlus,
   Users,
@@ -26,6 +27,7 @@ import { apiRequest, formatArabicDate, formatArabicDateTime } from '../lib/api';
 import type { AuthSession, AuthUser, DeviceAccount, PointsSummary, StudentWird } from '../types';
 import { SupportChatPanel } from './SupportChatPanel';
 import { CommunityChatPanel } from './CommunityChatPanel';
+import { LeaderboardPanel } from './LeaderboardPanel';
 import { PWAInstallButton } from './PWAInstallButton';
 import { AIVoiceAssistant } from './AIVoiceAssistant';
 import { PlatformTourVideoModal } from './PlatformTourVideoModal';
@@ -47,6 +49,7 @@ interface StudentDashboardProps {
 
 type StudentTab =
   | 'overview'
+  | 'leaderboard'
   | 'community'
   | 'memorization'
   | 'points'
@@ -307,6 +310,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
 
   const navItems: Array<{ id: StudentTab; label: string; icon: React.ReactNode }> = [
     { id: 'overview', label: 'لوحة الطالب', icon: <BookOpen className="h-4 w-4" /> },
+    { id: 'leaderboard', label: 'لوحة الشرف والترتيب', icon: <Trophy className="h-4 w-4" /> },
     { id: 'community', label: 'جروب المنصة', icon: <Users className="h-4 w-4" /> },
     {
       id: 'memorization',
@@ -749,6 +753,11 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                     </div>
                   </div>
                 </div>
+              )}
+
+              {/* PLATFORM LEADERBOARD */}
+              {activeTab === 'leaderboard' && (
+                <LeaderboardPanel realtimeTick={realtimeTick} />
               )}
 
               {/* PLATFORM COMMUNITY GROUP CHAT */}
@@ -1248,6 +1257,22 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                   </div>
                   <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-white/75 text-amber-700">
                     <Gift className="h-4 w-4" />
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('leaderboard')}
+                  className="mt-2.5 flex w-full items-center justify-between rounded-2xl border border-sky-100 bg-[#F0F9FF] p-3.5 text-right transition hover:bg-[#E1F4FD] cursor-pointer"
+                >
+                  <div>
+                    <div className="text-xs font-extrabold text-slate-900">لوحة الشرف والترتيب</div>
+                    <div className="text-[11px] font-semibold text-[#0086BA]">
+                      ترتيب جميع طلاب المنصة
+                    </div>
+                  </div>
+                  <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-white text-amber-600">
+                    <Trophy className="h-4 w-4" />
                   </div>
                 </button>
               </div>

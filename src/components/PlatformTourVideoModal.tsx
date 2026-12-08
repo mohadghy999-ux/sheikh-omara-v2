@@ -16,6 +16,8 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
+import * as Mp4Muxer from 'mp4-muxer';
+import * as WebMMuxer from 'webm-muxer';
 import { apiRequest } from '../lib/api';
 
 export type TourSceneKey =
@@ -63,6 +65,7 @@ export interface PlatformTourScript {
 interface PlatformTourVideoModalProps {
   open: boolean;
   initialFocusRole?: TourFocusRole;
+  autoDownload?: boolean;
   onClose: () => void;
 }
 
@@ -101,6 +104,145 @@ function base64ToUint8Array(base64: string): Uint8Array {
     bytes[i] = binary.charCodeAt(i);
   }
   return bytes;
+}
+
+const EXPORT_FPS = 24;
+const EXPORT_AUDIO_SAMPLE_RATE = 48_000;
+
+type FastExportPlan =
+  | {
+      kind: 'mp4';
+      ext: 'mp4';
+      mime: 'video/mp4';
+      videoCodec: string;
+      audioCodec: 'mp4a.40.2';
+    }
+  | {
+      kind: 'webm';
+      ext: 'webm';
+      mime: 'video/webm';
+      videoCodec: string;
+      muxerVideoCodec: 'V_VP9' | 'V_VP8';
+      audioCodec: 'opus';
+    };
+
+async function detectFastWebCodecsPlan(): Promise<FastExportPlan | null> {
+  if (
+    typeof VideoEncoder === 'undefined' ||
+    typeof AudioEncoder === 'undefined' ||
+    typeof VideoFrame === 'undefined' ||
+    typeof AudioData === 'undefined'
+  ) {
+    return null;
+  }
+
+  try {
+    const aacSupport = await AudioEncoder.isConfigSupported({
+      codec: 'mp4a.40.2',
+      sampleRate: EXPORT_AUDIO_SAMPLE_RATE,
+      numberOfChannels: 2,
+      bitrate: 128_000,
+    });
+    if (aacSupport.supported) {
+      const h264Candidates = ['avc1.4d002a', 'avc1.420028', 'avc1.42E01E', 'avc1.42001f'];
+      for (const codec of h264Candidates) {
+        const vSupport = await VideoEncoder.isConfigSupported({
+          codec,
+          width: CANVAS_W,
+          height: CANVAS_H,
+          bitrate: 2_600_000,
+          framerate: EXPORT_FPS,
+        });
+        if (vSupport.supported) {
+          return {
+            kind: 'mp4',
+            ext: 'mp4',
+            mime: 'video/mp4',
+            videoCodec: codec,
+            audioCodec: 'mp4a.40.2',
+          };
+        }
+      }
+    }
+
+    const opusSupport = await AudioEncoder.isConfigSupported({
+      codec: 'opus',
+      sampleRate: EXPORT_AUDIO_SAMPLE_RATE,
+      numberOfChannels: 2,
+      bitrate: 96_000,
+    });
+    if (opusSupport.supported) {
+      const webmCandidates: Array<{ codec: string; muxerVideoCodec: 'V_VP9' | 'V_VP8' }> = [
+        { codec: 'vp09.00.10.08', muxerVideoCodec: 'V_VP9' },
+        { codec: 'vp8', muxerVideoCodec: 'V_VP8' },
+      ];
+      for (const item of webmCandidates) {
+        const vSupport = await VideoEncoder.isConfigSupported({
+          codec: item.codec,
+          width: CANVAS_W,
+          height: CANVAS_H,
+          bitrate: 2_600_000,
+          framerate: EXPORT_FPS,
+        });
+        if (vSupport.supported) {
+          return {
+            kind: 'webm',
+            ext: 'webm',
+            mime: 'video/webm',
+            videoCodec: item.codec,
+            muxerVideoCodec: item.muxerVideoCodec,
+            audioCodec: 'opus',
+          };
+        }
+      }
+    }
+  } catch {
+    return null;
+  }
+
+  return null;
+}
+
+async function resampleToStereo48k(
+  buffer: AudioBuffer | null,
+  fallbackDurationSec: number
+): Promise<{ left: Float32Array; right: Float32Array }> {
+  const targetSamples = Math.max(
+    1,
+    Math.round((buffer ? buffer.duration : fallbackDurationSec) * EXPORT_AUDIO_SAMPLE_RATE)
+  );
+  if (!buffer) {
+    const silence = new Float32Array(targetSamples);
+    return { left: silence, right: silence };
+  }
+  const OfflineCtx =
+    window.OfflineAudioContext ||
+    (window as unknown as { webkitOfflineAudioContext?: typeof OfflineAudioContext }).webkitOfflineAudioContext;
+  if (!OfflineCtx) {
+    const ch0 = buffer.getChannelData(0).slice();
+    const ch1 = buffer.numberOfChannels > 1 ? buffer.getChannelData(1).slice() : ch0;
+    return { left: ch0, right: ch1 };
+  }
+  const offline = new OfflineCtx(2, targetSamples, EXPORT_AUDIO_SAMPLE_RATE);
+  const src = offline.createBufferSource();
+  src.buffer = buffer;
+  src.connect(offline.destination);
+  src.start(0);
+  const rendered = await offline.startRendering();
+  return {
+    left: rendered.getChannelData(0),
+    right: rendered.numberOfChannels > 1 ? rendered.getChannelData(1) : rendered.getChannelData(0),
+  };
+}
+
+function triggerBrowserDownload(url: string, filename: string) {
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.rel = 'noopener';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
 }
 
 function easeInOutCubic(t: number): number {
@@ -1794,6 +1936,7 @@ function renderVideoFrame(
 export const PlatformTourVideoModal: React.FC<PlatformTourVideoModalProps> = ({
   open,
   initialFocusRole = 'all',
+  autoDownload = false,
   onClose,
 }) => {
   const [focusRole, setFocusRole] = useState<TourFocusRole>(initialFocusRole);
@@ -1824,7 +1967,22 @@ export const PlatformTourVideoModal: React.FC<PlatformTourVideoModalProps> = ({
   const [exporting, setExporting] = useState(false);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
   const [exportProgress, setExportProgress] = useState(0);
+  const [exportedFile, setExportedFile] = useState<{
+    url: string;
+    filename: string;
+    sizeMb: string;
+    cacheKey: string;
+  } | null>(null);
   const exportCancelledRef = useRef(false);
+  const autoDownloadTriggeredRef = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      if (exportedFile?.url) {
+        URL.revokeObjectURL(exportedFile.url);
+      }
+    };
+  }, [exportedFile]);
 
   const stopAudio = useCallback(() => {
     if (audioElRef.current) {
@@ -1852,18 +2010,21 @@ export const PlatformTourVideoModal: React.FC<PlatformTourVideoModalProps> = ({
     return res.audioBase64;
   }, []);
 
+  const [audioFailureOfferSilent, setAudioFailureOfferSilent] = useState(false);
+
   const generateScript = useCallback(
-    async (role: TourFocusRole) => {
+    async (role: TourFocusRole, forceRefresh = false) => {
       stopAudio();
       setIsPlaying(false);
       setAutoplayBlocked(false);
       setGeneratingScript(true);
       setError(null);
+      setAudioFailureOfferSilent(false);
       audioCacheRef.current.clear();
       try {
         const res = await apiRequest<PlatformTourScript>('/api/ai/tour-video/script', {
           method: 'POST',
-          body: JSON.stringify({ focusRole: role }),
+          body: JSON.stringify({ focusRole: role, forceRefresh }),
         });
         setScript(res);
         setSceneIndex(0);
@@ -1891,6 +2052,7 @@ export const PlatformTourVideoModal: React.FC<PlatformTourVideoModalProps> = ({
     wasOpenRef.current = open;
 
     if (justOpened) {
+      autoDownloadTriggeredRef.current = false;
       if (!script && !generatingScript) {
         setFocusRole(initialFocusRole);
         void generateScript(initialFocusRole);
@@ -1906,6 +2068,7 @@ export const PlatformTourVideoModal: React.FC<PlatformTourVideoModalProps> = ({
       stopAudio();
       setIsPlaying(false);
       exportCancelledRef.current = true;
+      autoDownloadTriggeredRef.current = false;
     }
   }, [open, initialFocusRole, script, generatingScript, generateScript, stopAudio]);
 
@@ -2128,168 +2291,447 @@ export const PlatformTourVideoModal: React.FC<PlatformTourVideoModalProps> = ({
     }
   };
 
-  const handleExportVideo = async () => {
-    if (!script || exporting) return;
-    if (typeof MediaRecorder === 'undefined') {
-      setError('متصفحك الحالي لا يدعم تصدير الفيديو المباشر (MediaRecorder).');
-      return;
-    }
+  const handleExportVideo = useCallback(
+    async (allowSilent = false) => {
+      if (!script || exporting) return;
 
-    stopAudio();
-    setIsPlaying(false);
-    setError(null);
-    setExporting(true);
-    exportCancelledRef.current = false;
-    setExportProgress(0);
-    setExportStatus('جاري تجهيز التعليق الصوتي بالذكاء الاصطناعي لجميع المشاهد...');
-
-    let audioCtx: AudioContext | null = null;
-    try {
-      await document.fonts.ready;
-      const AudioCtxClass =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      audioCtx = new AudioCtxClass();
-      if (audioCtx.state === 'suspended') {
-        await audioCtx.resume();
+      const currentCacheKey = `${script.focusRole}:${showSubtitles ? 'sub' : 'nosub'}:${allowSilent ? 'silent' : 'audio'}:${script.scenes.length}`;
+      if (exportedFile && exportedFile.cacheKey === currentCacheKey) {
+        triggerBrowserDownload(exportedFile.url, exportedFile.filename);
+        setExportStatus(`تم تنزيل الفيديو (${exportedFile.sizeMb} MB) على جهازك بنجاح!`);
+        setExportProgress(100);
+        return;
       }
 
-      const decodedScenes: Array<{ scene: PlatformTourScene; buffer: AudioBuffer | null; duration: number }> = [];
-      for (let i = 0; i < script.scenes.length; i++) {
+      stopAudio();
+      setIsPlaying(false);
+      setError(null);
+      setAudioFailureOfferSilent(false);
+      setExporting(true);
+      exportCancelledRef.current = false;
+      setExportProgress(2);
+      setExportStatus(
+        allowSilent
+          ? 'جاري تجهيز الفيديو الصامت...'
+          : 'جاري تجهيز التعليق الصوتي بالذكاء الاصطناعي لجميع المشاهد...'
+      );
+
+      let audioCtx: AudioContext | null = null;
+      try {
+        await document.fonts.ready;
+        const AudioCtxClass =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        audioCtx = new AudioCtxClass();
+        if (audioCtx.state === 'suspended') {
+          await audioCtx.resume();
+        }
+
+        const decodedScenes: Array<{ scene: PlatformTourScene; buffer: AudioBuffer | null; duration: number }> =
+          new Array(script.scenes.length);
+
+        let scenesWithAudio = 0;
+        if (allowSilent) {
+          for (let i = 0; i < script.scenes.length; i++) {
+            const sc = script.scenes[i];
+            decodedScenes[i] = { scene: sc, buffer: null, duration: sc.durationHintSec || 20 };
+          }
+          setExportProgress(28);
+        } else {
+          for (let i = 0; i < script.scenes.length; i++) {
+            if (exportCancelledRef.current) return;
+            const sc = script.scenes[i];
+            setExportStatus(`تجهيز الصوت العربي للمشهد ${i + 1} من ${script.scenes.length}...`);
+            try {
+              const wasInClientCache = audioCacheRef.current.has(sc.id);
+              const b64 = await fetchSceneAudioBase64(sc);
+              const bytes = base64ToUint8Array(b64);
+              const copyBuffer = new ArrayBuffer(bytes.byteLength);
+              new Uint8Array(copyBuffer).set(bytes);
+              const audioBuf = await audioCtx.decodeAudioData(copyBuffer);
+              decodedScenes[i] = { scene: sc, buffer: audioBuf, duration: audioBuf.duration };
+              scenesWithAudio += 1;
+              if (!wasInClientCache && i + 1 < script.scenes.length) {
+                await new Promise((r) => setTimeout(r, 350));
+              }
+            } catch (ttsErr) {
+              const ttsMsg =
+                ttsErr instanceof Error
+                  ? ttsErr.message
+                  : 'تعذر جلب التعليق الصوتي العربي من الخادم.';
+              setAudioFailureOfferSilent(true);
+              setExportStatus(null);
+              throw new Error(ttsMsg);
+            }
+            if (!exportCancelledRef.current) {
+              setExportProgress(2 + Math.round(((i + 1) / script.scenes.length) * 28));
+            }
+          }
+        }
+
         if (exportCancelledRef.current) return;
-        const sc = script.scenes[i];
-        setExportStatus(`تجهيز صوت المشهد ${i + 1} من ${script.scenes.length}...`);
-        setExportProgress(Math.round(((i + 0.5) / script.scenes.length) * 35));
-        try {
-          const b64 = await fetchSceneAudioBase64(sc);
-          const bytes = base64ToUint8Array(b64);
-          const copyBuffer = new ArrayBuffer(bytes.byteLength);
-          new Uint8Array(copyBuffer).set(bytes);
-          const audioBuf = await audioCtx.decodeAudioData(copyBuffer);
-          decodedScenes.push({ scene: sc, buffer: audioBuf, duration: audioBuf.duration });
-        } catch {
-          decodedScenes.push({ scene: sc, buffer: null, duration: sc.durationHintSec || 20 });
-        }
-      }
 
-      if (exportCancelledRef.current) return;
+        const offscreen = document.createElement('canvas');
+        offscreen.width = CANVAS_W;
+        offscreen.height = CANVAS_H;
+        const offCtx = offscreen.getContext('2d');
+        if (!offCtx) throw new Error('تعذر تهيئة محرك الرسم لتصدير الفيديو.');
 
-      const offscreen = document.createElement('canvas');
-      offscreen.width = CANVAS_W;
-      offscreen.height = CANVAS_H;
-      const offCtx = offscreen.getContext('2d');
-      if (!offCtx) throw new Error('تعذر تهيئة محرك الرسم لتصدير الفيديو.');
+        const fastPlan = await detectFastWebCodecsPlan();
+        let finalBlob: Blob | null = null;
+        let fileExt: 'mp4' | 'webm' = 'mp4';
 
-      const canvasStream = offscreen.captureStream(30);
-      const audioDest = audioCtx.createMediaStreamDestination();
-      const combinedStream = new MediaStream([
-        ...canvasStream.getVideoTracks(),
-        ...audioDest.stream.getAudioTracks(),
-      ]);
+        if (fastPlan) {
+          try {
+            setExportStatus(
+              fastPlan.kind === 'mp4'
+                ? 'جاري تجهيز ملف الفيديو مع الصوت بصيغة MP4...'
+                : 'جاري تجهيز ملف الفيديو مع الصوت بصيغة WebM...'
+            );
 
-      const mimeCandidate = MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus')
-        ? 'video/webm;codecs=vp9,opus'
-        : MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus')
-        ? 'video/webm;codecs=vp8,opus'
-        : 'video/webm';
+            const resampledStereo: Array<{ left: Float32Array; right: Float32Array }> = [];
+            for (let i = 0; i < decodedScenes.length; i++) {
+              if (exportCancelledRef.current) return;
+              const entry = decodedScenes[i];
+              resampledStereo.push(await resampleToStereo48k(entry.buffer, entry.duration));
+            }
 
-      const recorder = new MediaRecorder(combinedStream, {
-        mimeType: mimeCandidate,
-        videoBitsPerSecond: 3_200_000,
-      });
+            let encoderError: Error | null = null;
 
-      const chunks: BlobPart[] = [];
-      recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
-      };
+            const mp4Target = fastPlan.kind === 'mp4' ? new Mp4Muxer.ArrayBufferTarget() : null;
+            const webmTarget = fastPlan.kind === 'webm' ? new WebMMuxer.ArrayBufferTarget() : null;
 
-      const recordingDone = new Promise<Blob>((resolve, reject) => {
-        recorder.onstop = () => resolve(new Blob(chunks, { type: mimeCandidate }));
-        recorder.onerror = () => reject(new Error('حدث خطأ أثناء تسجيل ملف الفيديو.'));
-      });
+            const mp4Muxer =
+              fastPlan.kind === 'mp4' && mp4Target
+                ? new Mp4Muxer.Muxer({
+                    target: mp4Target,
+                    video: {
+                      codec: 'avc',
+                      width: CANVAS_W,
+                      height: CANVAS_H,
+                      frameRate: EXPORT_FPS,
+                    },
+                    audio: {
+                      codec: 'aac',
+                      numberOfChannels: 2,
+                      sampleRate: EXPORT_AUDIO_SAMPLE_RATE,
+                    },
+                    fastStart: 'in-memory',
+                    firstTimestampBehavior: 'offset',
+                  })
+                : null;
 
-      recorder.start(250);
-      const totalDuration = decodedScenes.reduce((acc, s) => acc + s.duration, 0);
+            const webmMuxer =
+              fastPlan.kind === 'webm' && webmTarget
+                ? new WebMMuxer.Muxer({
+                    target: webmTarget,
+                    video: {
+                      codec: fastPlan.muxerVideoCodec,
+                      width: CANVAS_W,
+                      height: CANVAS_H,
+                      frameRate: EXPORT_FPS,
+                    },
+                    audio: {
+                      codec: 'A_OPUS',
+                      numberOfChannels: 2,
+                      sampleRate: EXPORT_AUDIO_SAMPLE_RATE,
+                    },
+                    firstTimestampBehavior: 'offset',
+                  })
+                : null;
 
-      for (let i = 0; i < decodedScenes.length; i++) {
-        if (exportCancelledRef.current) {
-          recorder.stop();
-          return;
-        }
-        const { buffer, duration } = decodedScenes[i];
-        setExportStatus(`جاري دمج وتسجيل المشهد ${i + 1} من ${decodedScenes.length}...`);
+            const videoEncoder = new VideoEncoder({
+              output: (chunk, meta) => {
+                if (mp4Muxer) mp4Muxer.addVideoChunk(chunk, meta);
+                else if (webmMuxer) webmMuxer.addVideoChunk(chunk, meta);
+              },
+              error: (err) => {
+                encoderError = err instanceof Error ? err : new Error('تعذر ترميز إطارات الفيديو.');
+              },
+            });
 
-        let src: AudioBufferSourceNode | null = null;
-        if (buffer) {
-          src = audioCtx.createBufferSource();
-          src.buffer = buffer;
-          src.connect(audioDest);
-          src.start();
-        }
+            const audioEncoder = new AudioEncoder({
+              output: (chunk, meta) => {
+                if (mp4Muxer) mp4Muxer.addAudioChunk(chunk, meta);
+                else if (webmMuxer) webmMuxer.addAudioChunk(chunk, meta);
+              },
+              error: (err) => {
+                encoderError = err instanceof Error ? err : new Error('تعذر ترميز الصوت العربي.');
+              },
+            });
 
-        const startedAt = performance.now();
+            videoEncoder.configure({
+              codec: fastPlan.videoCodec,
+              width: CANVAS_W,
+              height: CANVAS_H,
+              bitrate: 2_600_000,
+              framerate: EXPORT_FPS,
+              ...(fastPlan.videoCodec.startsWith('avc1') ? { avc: { format: 'avc' } } : {}),
+            });
 
-        await new Promise<void>((resolve) => {
-          const drawStep = () => {
+            audioEncoder.configure({
+              codec: fastPlan.audioCodec,
+              sampleRate: EXPORT_AUDIO_SAMPLE_RATE,
+              numberOfChannels: 2,
+              bitrate: fastPlan.kind === 'mp4' ? 128_000 : 96_000,
+            });
+
+            // Encode stereo f32-planar audio frames aligned with cumulative timestamps
+            let sampleOffset = 0;
+            const chunkFrames = 2048;
+            for (let i = 0; i < resampledStereo.length; i++) {
+              if (exportCancelledRef.current || encoderError) break;
+              const { left, right } = resampledStereo[i];
+              for (let pos = 0; pos < left.length; pos += chunkFrames) {
+                if (exportCancelledRef.current || encoderError) break;
+                const end = Math.min(pos + chunkFrames, left.length);
+                const framesLen = end - pos;
+                const planar = new Float32Array(framesLen * 2);
+                planar.set(left.subarray(pos, end), 0);
+                planar.set(right.subarray(pos, end), framesLen);
+                const audioData = new AudioData({
+                  format: 'f32-planar',
+                  sampleRate: EXPORT_AUDIO_SAMPLE_RATE,
+                  numberOfChannels: 2,
+                  numberOfFrames: framesLen,
+                  timestamp: Math.round((sampleOffset / EXPORT_AUDIO_SAMPLE_RATE) * 1_000_000),
+                  data: planar,
+                });
+                try {
+                  audioEncoder.encode(audioData);
+                } finally {
+                  audioData.close();
+                }
+                sampleOffset += framesLen;
+                if (audioEncoder.encodeQueueSize > 16) {
+                  await new Promise((r) => setTimeout(r, 2));
+                }
+              }
+            }
+
+            // Encode video frames as fast as CPU allows (15x+ faster than real-time)
+            const totalDurationSec = decodedScenes.reduce(
+              (sum, _entry, idx) => sum + resampledStereo[idx].left.length / EXPORT_AUDIO_SAMPLE_RATE,
+              0
+            );
+            const totalFramesAll = Math.max(1, Math.round(totalDurationSec * EXPORT_FPS));
+            let globalFrame = 0;
+
+            for (let i = 0; i < decodedScenes.length; i++) {
+              if (exportCancelledRef.current || encoderError) break;
+              const entry = decodedScenes[i];
+              const exactDuration = resampledStereo[i].left.length / EXPORT_AUDIO_SAMPLE_RATE;
+              const sceneFrames = Math.max(1, Math.round(exactDuration * EXPORT_FPS));
+              setExportStatus(`جاري إنشاء المشهد ${i + 1} من ${decodedScenes.length} (${fastPlan.ext.toUpperCase()})...`);
+
+              for (let f = 0; f < sceneFrames; f++) {
+                if (exportCancelledRef.current || encoderError) break;
+                const elapsedInScene = (f / sceneFrames) * exactDuration;
+                renderVideoFrame(
+                  offCtx,
+                  script,
+                  i,
+                  elapsedInScene,
+                  exactDuration,
+                  showSubtitles,
+                  Boolean(entry.buffer)
+                );
+
+                const timestampUs = Math.round((globalFrame / EXPORT_FPS) * 1_000_000);
+                const durationUs = Math.round(1_000_000 / EXPORT_FPS);
+                const frame = new VideoFrame(offscreen, {
+                  timestamp: timestampUs,
+                  duration: durationUs,
+                });
+                try {
+                  videoEncoder.encode(frame, { keyFrame: globalFrame % (EXPORT_FPS * 2) === 0 });
+                } finally {
+                  frame.close();
+                }
+                globalFrame += 1;
+
+                while (videoEncoder.encodeQueueSize >= 8 && !encoderError && !exportCancelledRef.current) {
+                  await new Promise((r) => setTimeout(r, 4));
+                }
+                if (f % 8 === 0) {
+                  setExportProgress(30 + Math.round((globalFrame / totalFramesAll) * 66));
+                  await new Promise((r) => setTimeout(r, 0));
+                }
+              }
+            }
+
             if (exportCancelledRef.current) {
               try {
-                src?.stop();
+                videoEncoder.close();
+                audioEncoder.close();
               } catch {
                 // ignore
               }
-              resolve();
               return;
             }
-            const elapsed = (performance.now() - startedAt) / 1000;
-            renderVideoFrame(
-              offCtx,
-              script,
-              i,
-              Math.min(elapsed, duration),
-              duration,
-              showSubtitles,
-              Boolean(buffer)
-            );
-            const pastDone =
-              decodedScenes.slice(0, i).reduce((a, b) => a + b.duration, 0) +
-              Math.min(elapsed, duration);
-            setExportProgress(35 + Math.round((pastDone / Math.max(1, totalDuration)) * 63));
-            if (elapsed >= duration) {
-              resolve();
-            } else {
-              requestAnimationFrame(drawStep);
+            if (encoderError) throw encoderError;
+
+            setExportProgress(97);
+            setExportStatus('جاري تجميع وحفظ ملف الفيديو النهائي...');
+            await videoEncoder.flush();
+            await audioEncoder.flush();
+            videoEncoder.close();
+            audioEncoder.close();
+
+            if (mp4Muxer && mp4Target) {
+              mp4Muxer.finalize();
+              finalBlob = new Blob([mp4Target.buffer], { type: 'video/mp4' });
+              fileExt = 'mp4';
+            } else if (webmMuxer && webmTarget) {
+              webmMuxer.finalize();
+              finalBlob = new Blob([webmTarget.buffer], { type: 'video/webm' });
+              fileExt = 'webm';
             }
-          };
-          drawStep();
+          } catch (webCodecsErr) {
+            console.warn('WebCodecs export failed, falling back to MediaRecorder:', webCodecsErr);
+            finalBlob = null;
+          }
+        }
+
+      // Safe fallback to MediaRecorder if WebCodecs is unavailable or unsupported
+      if (!finalBlob && !exportCancelledRef.current) {
+        if (typeof MediaRecorder === 'undefined') {
+          throw new Error('متصفحك الحالي لا يدعم تصدير الفيديو المباشر.');
+        }
+
+        const canvasStream = offscreen.captureStream(24);
+        const audioDest = audioCtx.createMediaStreamDestination();
+        const combinedStream = new MediaStream([
+          ...canvasStream.getVideoTracks(),
+          ...audioDest.stream.getAudioTracks(),
+        ]);
+
+        const mimeCandidates = [
+          { mime: 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', ext: 'mp4' as const, type: 'video/mp4' },
+          { mime: 'video/mp4', ext: 'mp4' as const, type: 'video/mp4' },
+          { mime: 'video/webm;codecs=vp9,opus', ext: 'webm' as const, type: 'video/webm' },
+          { mime: 'video/webm;codecs=vp8,opus', ext: 'webm' as const, type: 'video/webm' },
+          { mime: 'video/webm', ext: 'webm' as const, type: 'video/webm' },
+        ];
+        const chosen = mimeCandidates.find((c) => MediaRecorder.isTypeSupported(c.mime));
+        fileExt = chosen?.ext || 'webm';
+
+        const recorder = chosen
+          ? new MediaRecorder(combinedStream, { mimeType: chosen.mime, videoBitsPerSecond: 2_800_000 })
+          : new MediaRecorder(combinedStream, { videoBitsPerSecond: 2_800_000 });
+
+        const chunks: BlobPart[] = [];
+        recorder.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+        };
+
+        const recordingDone = new Promise<Blob>((resolve, reject) => {
+          recorder.onstop = () =>
+            resolve(new Blob(chunks, { type: chosen?.type || recorder.mimeType || 'video/webm' }));
+          recorder.onerror = () => reject(new Error('حدث خطأ أثناء تسجيل ملف الفيديو.'));
         });
+
+        recorder.start(250);
+        const totalDuration = decodedScenes.reduce((acc, s) => acc + s.duration, 0);
+
+        for (let i = 0; i < decodedScenes.length; i++) {
+          if (exportCancelledRef.current) {
+            recorder.stop();
+            return;
+          }
+          const { buffer, duration } = decodedScenes[i];
+          setExportStatus(`جاري تسجيل المشهد ${i + 1} من ${decodedScenes.length}...`);
+
+          let src: AudioBufferSourceNode | null = null;
+          if (buffer) {
+            src = audioCtx.createBufferSource();
+            src.buffer = buffer;
+            src.connect(audioDest);
+            src.start();
+          }
+
+          const startedAt = performance.now();
+
+          await new Promise<void>((resolve) => {
+            let finished = false;
+            const drawStep = () => {
+              if (finished) return;
+              if (exportCancelledRef.current) {
+                finished = true;
+                clearInterval(bgTimer);
+                try {
+                  src?.stop();
+                } catch {
+                  // ignore
+                }
+                resolve();
+                return;
+              }
+              const elapsed = (performance.now() - startedAt) / 1000;
+              renderVideoFrame(
+                offCtx,
+                script,
+                i,
+                Math.min(elapsed, duration),
+                duration,
+                showSubtitles,
+                Boolean(buffer)
+              );
+              const pastDone =
+                decodedScenes.slice(0, i).reduce((a, b) => a + b.duration, 0) +
+                Math.min(elapsed, duration);
+              setExportProgress(30 + Math.round((pastDone / Math.max(1, totalDuration)) * 68));
+              if (elapsed >= duration) {
+                finished = true;
+                clearInterval(bgTimer);
+                resolve();
+              }
+            };
+            const bgTimer = window.setInterval(drawStep, 1000 / 24);
+            drawStep();
+          });
+        }
+
+        setExportProgress(99);
+        setExportStatus('جاري حفظ ملف الفيديو النهائي...');
+        recorder.stop();
+        finalBlob = await recordingDone;
       }
 
-      setExportProgress(99);
-      setExportStatus('جاري حفظ ملف الفيديو النهائي...');
-      recorder.stop();
-      const finalBlob = await recordingDone;
+        if (!exportCancelledRef.current && finalBlob) {
+          if (exportedFile?.url) {
+            URL.revokeObjectURL(exportedFile.url);
+          }
+          const url = URL.createObjectURL(finalBlob);
+          const filename = `منصة-دار-القرآن-شرح-تفاعلي.${fileExt}`;
+          const sizeMb = (finalBlob.size / (1024 * 1024)).toFixed(1);
+          setExportedFile({ url, filename, sizeMb, cacheKey: currentCacheKey });
+          triggerBrowserDownload(url, filename);
+          setExportProgress(100);
+          setExportStatus(
+            allowSilent
+              ? `تم تنزيل الفيديو الصامت (${sizeMb} MB · ${fileExt.toUpperCase()})`
+              : `تم تجهيز وتنزيل الفيديو بالصوت العربي (${scenesWithAudio}/${script.scenes.length} مشاهد · ${sizeMb} MB · ${fileExt.toUpperCase()}) بنجاح!`
+          );
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'تعذر تصدير ملف الفيديو.');
+      } finally {
+        if (audioCtx) {
+          void audioCtx.close().catch(() => undefined);
+        }
+        setExporting(false);
+      }
+    },
+    [script, exporting, showSubtitles, exportedFile, stopAudio, fetchSceneAudioBase64]
+  );
 
-      if (!exportCancelledRef.current) {
-        const url = URL.createObjectURL(finalBlob);
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = 'منصة-دار-القرآن-شرح-تفاعلي.webm';
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-        setTimeout(() => URL.revokeObjectURL(url), 4000);
-        setExportProgress(100);
-        setExportStatus('تم تحميل الفيديو الكامل بنجاح!');
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'تعذر تصدير ملف الفيديو.');
-    } finally {
-      if (audioCtx) {
-        void audioCtx.close().catch(() => undefined);
-      }
-      setExporting(false);
+  useEffect(() => {
+    if (open && autoDownload && script && !generatingScript && !exporting && !autoDownloadTriggeredRef.current) {
+      autoDownloadTriggeredRef.current = true;
+      void handleExportVideo();
     }
-  };
+  }, [open, autoDownload, script, generatingScript, exporting, handleExportVideo]);
 
   const formattedTime = useMemo(() => {
     const formatSec = (s: number) => {
@@ -2350,7 +2792,7 @@ export const PlatformTourVideoModal: React.FC<PlatformTourVideoModalProps> = ({
             <button
               type="button"
               disabled={generatingScript || exporting}
-              onClick={() => void generateScript(focusRole)}
+              onClick={() => void generateScript(focusRole, true)}
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className={`h-3.5 w-3.5 text-sky-600 ${generatingScript ? 'animate-spin' : ''}`} />
@@ -2360,11 +2802,11 @@ export const PlatformTourVideoModal: React.FC<PlatformTourVideoModalProps> = ({
             <button
               type="button"
               disabled={!script || generatingScript || exporting}
-              onClick={() => void handleExportVideo()}
+              onClick={() => void handleExportVideo(false)}
               className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
             >
               {exporting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
-              تحميل الفيديو (.webm)
+              {exporting ? 'جاري تجهيز الفيديو...' : 'تنزيل الفيديو على الكمبيوتر'}
             </button>
 
             <button
@@ -2387,8 +2829,18 @@ export const PlatformTourVideoModal: React.FC<PlatformTourVideoModalProps> = ({
           {/* Interactive HD Stage */}
           <div className="flex flex-1 flex-col bg-slate-950 p-4 sm:p-5">
             {error && (
-              <div className="mb-3 rounded-xl border border-rose-500/40 bg-rose-950/70 px-4 py-2.5 text-xs font-semibold text-rose-100">
-                {error}
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-950/70 px-4 py-2.5 text-xs font-semibold text-rose-100">
+                <span>{error}</span>
+                {audioFailureOfferSilent && !exporting && (
+                  <button
+                    type="button"
+                    onClick={() => void handleExportVideo(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-slate-200 px-3 py-1 text-[11px] font-extrabold text-slate-900 hover:bg-white cursor-pointer shrink-0"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    تنزيل الفيديو بدون صوت مؤقتاً
+                  </button>
+                )}
               </div>
             )}
 
@@ -2407,12 +2859,40 @@ export const PlatformTourVideoModal: React.FC<PlatformTourVideoModalProps> = ({
             )}
 
             {exportStatus && (
-              <div className="mb-3 rounded-xl border border-emerald-500/40 bg-emerald-950/70 px-4 py-2.5 text-xs font-semibold text-emerald-100 flex items-center justify-between gap-3">
+              <div className="mb-3 rounded-xl border border-emerald-500/40 bg-emerald-950/80 px-4 py-2.5 text-xs font-semibold text-emerald-100 flex flex-wrap items-center justify-between gap-3">
                 <span className="flex items-center gap-2">
-                  {exporting ? <Loader2 className="h-4 w-4 animate-spin shrink-0" /> : <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />}
+                  {exporting ? (
+                    <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+                  ) : (
+                    <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                  )}
                   {exportStatus}
                 </span>
-                <span className="font-mono tabular-nums text-emerald-300">{exportProgress}%</span>
+                <div className="flex items-center gap-2.5">
+                  <span className="font-mono tabular-nums text-emerald-300">{exportProgress}%</span>
+                  {exporting && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        exportCancelledRef.current = true;
+                        setExportStatus('تم إلغاء تجهيز الفيديو.');
+                      }}
+                      className="rounded-lg border border-rose-400/50 bg-rose-950/80 px-2.5 py-1 text-[11px] font-bold text-rose-200 hover:bg-rose-900 cursor-pointer"
+                    >
+                      إلغاء
+                    </button>
+                  )}
+                  {!exporting && exportedFile && (
+                    <a
+                      href={exportedFile.url}
+                      download={exportedFile.filename}
+                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-500 px-3 py-1 text-[11px] font-extrabold text-slate-950 hover:bg-emerald-400"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      حفظ الملف ({exportedFile.sizeMb} MB)
+                    </a>
+                  )}
+                </div>
               </div>
             )}
 

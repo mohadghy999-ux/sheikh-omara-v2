@@ -1205,45 +1205,155 @@ function cleanTextForSpeech(text: string, maxChars = 1200): string {
     .slice(0, maxChars);
 }
 
-export async function synthesizeArabicSpeech(text: string, maxChars = 1200): Promise<string | null> {
+const memTtsCache = new Map<string, string>();
+
+function extractRetryDelayMs(errText: string): number | null {
+  const m = /retry(?:\s+in|\s*delay["':\s]+)\s*(\d+(?:\.\d+)?)s/i.exec(errText);
+  if (!m) return null;
+  const secs = Number(m[1]);
+  return Number.isFinite(secs) && secs >= 0 ? Math.round(secs * 1000) : null;
+}
+
+export async function synthesizeArabicSpeechDetailed(
+  text: string,
+  maxChars = 1200
+): Promise<{ audioBase64: string | null; errorStatus?: number; errorMessage?: string }> {
   const ttsAi = getTtsClient();
-  if (!ttsAi) return null;
+  if (!ttsAi) {
+    return {
+      audioBase64: null,
+      errorStatus: 400,
+      errorMessage: 'خدمة التعليق الصوتي بالذكاء الاصطناعي غير متصلة بمفتاح API على الخادم.',
+    };
+  }
 
   const spokenText = cleanTextForSpeech(text, maxChars);
-  if (!spokenText) return null;
+  if (!spokenText) {
+    return { audioBase64: null, errorStatus: 400, errorMessage: 'نص التعليق الصوتي فارغ.' };
+  }
+
+  const cacheKey = crypto.createHash('sha256').update(spokenText).digest('hex');
+  const memHit = memTtsCache.get(cacheKey);
+  if (memHit) {
+    return { audioBase64: memHit };
+  }
 
   try {
-    const response = await ttsAi.models.generateContent({
-      model: 'gemini-3.8-flash-lite-tts',
-      contents: [
-        {
-          role: 'user',
-          parts: [
+    const dbHit = await db.get<{ audio_base64: string }>(
+      'SELECT audio_base64 FROM tts_audio_cache WHERE cache_key = ?',
+      cacheKey
+    );
+    if (dbHit?.audio_base64) {
+      if (memTtsCache.size >= 80) {
+        const firstKey = memTtsCache.keys().next().value;
+        if (firstKey) memTtsCache.delete(firstKey);
+      }
+      memTtsCache.set(cacheKey, dbHit.audio_base64);
+      return { audioBase64: dbHit.audio_base64 };
+    }
+  } catch {
+    // Ignore DB cache read errors and proceed to live TTS
+  }
+
+  const ttsModels = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'] as const;
+  let sawQuotaExhausted = false;
+  let lastErrText = '';
+
+  for (const modelName of ttsModels) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const response = await ttsAi.models.generateContent({
+          model: modelName,
+          contents: [
             {
-              text: spokenText,
-              speechMetadata: {
-                style: 'Warm, respectful, clear Modern Standard Arabic assistant voice',
-              },
+              role: 'user',
+              parts: [
+                {
+                  text: spokenText,
+                  speechMetadata: {
+                    style: 'Warm, respectful, clear Modern Standard Arabic assistant voice',
+                  },
+                },
+              ],
             },
           ],
-        },
-      ],
-      config: {
-        responseModalities: ['AUDIO'],
-        speechConfig: {
-          voiceConfig: {
-            prebuiltVoiceConfig: { voiceName: 'Kore' },
+          config: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName: 'Kore' },
+              },
+            },
           },
-        },
-      },
-    });
+        });
 
-    const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-    return base64Audio || null;
-  } catch (err) {
-    await logTechnical('warn', 'gemini_tts', 'تعذر توليد الصوت الردي من النص', String(err));
-    return null;
+        const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+        if (base64Audio) {
+          if (memTtsCache.size >= 80) {
+            const firstKey = memTtsCache.keys().next().value;
+            if (firstKey) memTtsCache.delete(firstKey);
+          }
+          memTtsCache.set(cacheKey, base64Audio);
+          await db
+            .run(
+              `INSERT INTO tts_audio_cache (cache_key, model_name, audio_base64, created_at)
+               VALUES (?, ?, ?, ?)
+               ON CONFLICT (cache_key) DO UPDATE SET
+                 model_name = EXCLUDED.model_name,
+                 audio_base64 = EXCLUDED.audio_base64,
+                 created_at = EXCLUDED.created_at`,
+              cacheKey,
+              modelName,
+              base64Audio,
+              new Date().toISOString()
+            )
+            .catch(() => undefined);
+          return { audioBase64: base64Audio };
+        }
+      } catch (err) {
+        const errText = String(err);
+        lastErrText = errText;
+        const is429 = /429|RESOURCE_EXHAUSTED|quota/i.test(errText);
+        if (is429) {
+          sawQuotaExhausted = true;
+          const isDaily = /PerDay|daily/i.test(errText);
+          const delayMs = extractRetryDelayMs(errText);
+          if (!isDaily && attempt === 0 && delayMs !== null && delayMs <= 12_000) {
+            await new Promise((r) => setTimeout(r, Math.min(delayMs + 600, 8_000)));
+            continue;
+          }
+          break;
+        }
+        if (attempt === 0 && /503|UNAVAILABLE|timeout|ECONNRESET/i.test(errText)) {
+          await new Promise((r) => setTimeout(r, 900));
+          continue;
+        }
+        break;
+      }
+    }
   }
+
+  await logTechnical('warn', 'gemini_tts', 'تعذر توليد الصوت الردي من النص', lastErrText);
+
+  if (sawQuotaExhausted) {
+    return {
+      audioBase64: null,
+      errorStatus: 429,
+      errorMessage:
+        'انتهت الحصة المجانية اليومية لتوليد الصوت العربي (Gemini TTS). يرجى ترقية مفتاح API من Settings > Secrets إلى الفئة المدفوعة أو المحاولة بعد تجدد الحصة.',
+    };
+  }
+
+  return {
+    audioBase64: null,
+    errorStatus: 400,
+    errorMessage: 'تعذر توليد التعليق الصوتي لهذا المشهد حالياً.',
+  };
+}
+
+export async function synthesizeArabicSpeech(text: string, maxChars = 1200): Promise<string | null> {
+  const res = await synthesizeArabicSpeechDetailed(text, maxChars);
+  return res.audioBase64;
 }
 
 export async function askQuranAssistant(params: {
@@ -1882,10 +1992,9 @@ function buildCuratedPlatformTourScript(
   };
 }
 
-const tourAudioCache = new Map<string, string>();
-
 export async function generatePlatformTourScript(params: {
   focusRole?: TourFocusRole;
+  forceRefresh?: boolean;
 }): Promise<PlatformTourScript> {
   const ai = getAiClient();
   const settings = await db.get<{ academy_name: string }>(
@@ -1899,11 +2008,28 @@ export async function generatePlatformTourScript(params: {
       ? params.focusRole
       : 'all';
 
-  if (!ai) {
-    return buildCuratedPlatformTourScript(academyName, focusRole);
+  if (!params.forceRefresh) {
+    try {
+      const cachedRow = await db.get<{ script_json: string }>(
+        'SELECT script_json FROM tour_script_cache WHERE focus_role = ?',
+        focusRole
+      );
+      if (cachedRow?.script_json) {
+        const parsedCached = JSON.parse(cachedRow.script_json) as PlatformTourScript;
+        if (parsedCached && Array.isArray(parsedCached.scenes) && parsedCached.scenes.length > 0) {
+          return parsedCached;
+        }
+      }
+    } catch {
+      // Ignore corrupt cache
+    }
   }
 
   const curatedBase = buildCuratedPlatformTourScript(academyName, focusRole);
+  if (!ai) {
+    return curatedBase;
+  }
+
   const targetKeys = curatedBase.scenes.map((s) => s.sceneKey);
 
   const buttonsCatalog = targetKeys
@@ -2085,7 +2211,7 @@ export async function generatePlatformTourScript(params: {
       };
     });
 
-    return {
+    const finalScript: PlatformTourScript = {
       title:
         typeof parsed.title === 'string' && parsed.title.trim()
           ? parsed.title.trim()
@@ -2100,6 +2226,21 @@ export async function generatePlatformTourScript(params: {
       modelNotice: null,
       scenes: mergedScenes,
     };
+
+    await db
+      .run(
+        `INSERT INTO tour_script_cache (focus_role, script_json, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT (focus_role) DO UPDATE SET
+           script_json = EXCLUDED.script_json,
+           updated_at = EXCLUDED.updated_at`,
+        focusRole,
+        JSON.stringify(finalScript),
+        new Date().toISOString()
+      )
+      .catch(() => undefined);
+
+    return finalScript;
   } catch (err) {
     const errText = String(err);
     await logTechnical('warn', 'gemini_tour_video', 'استخدام السيناريو الإرشادي المعتمد مع التعليق الصوتي الذكي', errText);
@@ -2107,31 +2248,26 @@ export async function generatePlatformTourScript(params: {
   }
 }
 
-export async function synthesizeTourSceneAudio(text: string): Promise<string> {
-  const ttsAi = getTtsClient();
-  if (!ttsAi) {
-    throw new Error('خدمة التعليق الصوتي بالذكاء الاصطناعي غير متصلة بمفتاح API على الخادم.');
+export class TourAudioError extends Error {
+  statusCode: number;
+  constructor(message: string, statusCode = 400) {
+    super(message);
+    this.statusCode = statusCode;
   }
+}
+
+export async function synthesizeTourSceneAudio(text: string): Promise<string> {
   const cleaned = cleanTextForSpeech(text, 1250);
   if (!cleaned) {
-    throw new Error('نص التعليق الصوتي فارغ.');
+    throw new TourAudioError('نص التعليق الصوتي فارغ.', 400);
   }
-  const cacheKey = crypto.createHash('sha256').update(cleaned).digest('hex');
-  const cached = tourAudioCache.get(cacheKey);
-  if (cached) {
-    return cached;
+  const result = await synthesizeArabicSpeechDetailed(cleaned, 1250);
+  if (!result.audioBase64) {
+    throw new TourAudioError(
+      result.errorMessage || 'تعذر توليد التعليق الصوتي لهذا المشهد حالياً.',
+      result.errorStatus || 400
+    );
   }
-
-  const audioBase64 = await synthesizeArabicSpeech(cleaned, 1250);
-  if (!audioBase64) {
-    throw new Error('تعذر توليد التعليق الصوتي لهذا المشهد حالياً.');
-  }
-
-  if (tourAudioCache.size >= 80) {
-    const firstKey = tourAudioCache.keys().next().value;
-    if (firstKey) tourAudioCache.delete(firstKey);
-  }
-  tourAudioCache.set(cacheKey, audioBase64);
-  return audioBase64;
+  return result.audioBase64;
 }
 

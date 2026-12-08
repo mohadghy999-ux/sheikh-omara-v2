@@ -3,6 +3,7 @@ import {
   BookOpen,
   Check,
   Copy,
+  Download,
   Eye,
   EyeOff,
   Film,
@@ -49,6 +50,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
   const [copiedText, setCopiedText] = useState<string | null>(null);
   const [showPassword, setShowPassword] = useState(false);
   const [showTourVideo, setShowTourVideo] = useState(false);
+  const [autoDownloadTour, setAutoDownloadTour] = useState(false);
 
   // Registration success screens
   const [teacherCreated, setTeacherCreated] = useState<{ username: string; message: string } | null>(null);
@@ -326,7 +328,10 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
           <div className="flex items-center gap-2.5 flex-wrap">
             <button
               type="button"
-              onClick={() => setShowTourVideo(true)}
+              onClick={() => {
+                setAutoDownloadTour(false);
+                setShowTourVideo(true);
+              }}
               className="inline-flex items-center gap-1.5 rounded-full bg-sky-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-sky-700 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Film className="h-3.5 w-3.5" />
@@ -945,33 +950,53 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={() => setShowTourVideo(true)}
-          className="mt-5 flex w-full max-w-[440px] items-center justify-between gap-3 rounded-2xl border border-sky-200 bg-white/95 px-5 py-3.5 text-right shadow-sm transition hover:border-sky-400 hover:bg-sky-50/60 cursor-pointer"
-        >
-          <span className="flex items-center gap-3 min-w-0">
+        <div className="mt-5 flex w-full max-w-[440px] flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border border-sky-200 bg-white/95 px-4 py-3.5 text-right shadow-sm">
+          <div className="flex items-center gap-3 min-w-0">
             <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-sky-600 text-white">
               <Film className="h-5 w-5" />
             </span>
-            <span className="min-w-0">
-              <span className="block text-xs sm:text-sm font-extrabold text-slate-900">
+            <div className="min-w-0">
+              <div className="text-xs sm:text-sm font-extrabold text-slate-900">
                 فيديو شرح المنصة بالكامل بالذكاء الاصطناعي
-              </span>
-              <span className="block text-[11px] text-slate-500 truncate">
-                مشاهدة تفاعلية بالصوت العربي + إمكانية تحميل الفيديو
-              </span>
-            </span>
-          </span>
-          <span className="rounded-xl bg-sky-100 px-3 py-1.5 text-xs font-bold text-sky-800 whitespace-nowrap shrink-0">
-            تشغيل
-          </span>
-        </button>
+              </div>
+              <div className="text-[11px] text-slate-500 truncate">
+                مشاهدة تفاعلية بالصوت العربي أو تنزيله مباشرة على جهازك
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0 justify-end">
+            <button
+              type="button"
+              onClick={() => {
+                setAutoDownloadTour(false);
+                setShowTourVideo(true);
+              }}
+              className="rounded-xl bg-sky-100 px-3 py-2 text-xs font-bold text-sky-800 hover:bg-sky-200 whitespace-nowrap cursor-pointer"
+            >
+              تشغيل
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAutoDownloadTour(true);
+                setShowTourVideo(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700 whitespace-nowrap cursor-pointer"
+            >
+              <Download className="h-3.5 w-3.5" />
+              تحميل على الكمبيوتر
+            </button>
+          </div>
+        </div>
       </main>
       <PlatformTourVideoModal
         open={showTourVideo}
         initialFocusRole="all"
-        onClose={() => setShowTourVideo(false)}
+        autoDownload={autoDownloadTour}
+        onClose={() => {
+          setShowTourVideo(false);
+          setAutoDownloadTour(false);
+        }}
       />
     </div>
   );

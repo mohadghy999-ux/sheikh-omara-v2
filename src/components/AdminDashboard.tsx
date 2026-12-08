@@ -33,6 +33,7 @@ import {
   Sliders,
   Target,
   Trash2,
+  Trophy,
   UserCheck,
   UserCog,
   UserPlus,
@@ -45,6 +46,7 @@ import { apiRequest, formatArabicDateTime } from '../lib/api';
 import type { AuthSession, AuthUser, PlatformSettings, PointsSummary, StudentWird } from '../types';
 import { SupportChatPanel } from './SupportChatPanel';
 import { CommunityChatPanel } from './CommunityChatPanel';
+import { LeaderboardPanel } from './LeaderboardPanel';
 import { PWAInstallButton } from './PWAInstallButton';
 import { AIVoiceAssistant } from './AIVoiceAssistant';
 import { PlatformTourVideoModal } from './PlatformTourVideoModal';
@@ -72,6 +74,7 @@ interface AdminDashboardProps {
 
 type AdminSection =
   | 'dashboard'
+  | 'leaderboard'
   | 'community'
   | 'students'
   | 'teachers'
@@ -925,6 +928,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   // Sidebar Items (Technical/developer diagnostics kept in code and shown for Team only; clean office menu for Sheikh & Teacher)
   const teamSidebar: Array<{ id: AdminSection; label: string; icon: React.ReactNode }> = [
     { id: 'dashboard', label: isTeam ? 'لوحة الفريق' : isSheikh ? 'لوحة الشيخ المالك' : 'لوحة المعلم', icon: <Activity className="h-4 w-4" /> },
+    { id: 'leaderboard', label: 'لوحة الشرف والترتيب', icon: <Trophy className="h-4 w-4" /> },
     { id: 'community', label: 'جروب المنصة', icon: <Users className="h-4 w-4" /> },
     { id: 'students', label: 'إدارة الطلاب', icon: <Users className="h-4 w-4" /> },
     ...(isTeacher ? [] : [{ id: 'teachers' as AdminSection, label: 'إدارة المعلمين', icon: <UserCheck className="h-4 w-4" /> }]),
@@ -1213,6 +1217,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       >
                         <Mic className="h-4 w-4" />
                         المساعد الصوتي الذكي
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSection('leaderboard')}
+                        className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-4 py-2 text-xs font-bold text-amber-800 hover:bg-amber-100 whitespace-nowrap cursor-pointer"
+                      >
+                        <Trophy className="h-4 w-4 text-amber-600" />
+                        لوحة الشرف والترتيب
                       </button>
                       <button
                         type="button"
@@ -2550,6 +2562,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </div>
                   )}
                 </div>
+              )}
+
+              {/* PLATFORM LEADERBOARD */}
+              {section === 'leaderboard' && (
+                <LeaderboardPanel realtimeTick={realtimeTick} />
               )}
 
               {/* PLATFORM-WIDE COMMUNITY GROUP CHAT */}
